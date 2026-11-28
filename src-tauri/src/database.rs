@@ -475,6 +475,8 @@ struct StatisticsGame {
     last_played_at: String,
     last_time: i64,
     seconds: f64,
+    session_count: i64,
+    longest_session_seconds: f64,
     events: Vec<StatisticsEvent>,
 }
 
@@ -534,7 +536,10 @@ fn statistics_allocate(
     to: i64,
     rate: f64,
     game: &mut StatisticsGame,
+    game_index: usize,
+    year_cutoff: NaiveDate,
     days: &mut BTreeMap<NaiveDate, f64>,
+    day_games: &mut HashMap<NaiveDate, Vec<(usize, f64)>>,
     total: &mut f64,
     cache: &mut LocalDayCache,
 ) -> DbResult<()> {
@@ -546,6 +551,14 @@ fn statistics_allocate(
         }
         let seconds = (until - from) as f64 * rate / 1000.0;
         *days.entry(date).or_default() += seconds;
+        if date >= year_cutoff && seconds > 0.0 {
+            let entries = day_games.entry(date).or_default();
+            if let Some((_, existing)) = entries.iter_mut().find(|(id, _)| *id == game_index) {
+                *existing += seconds;
+            } else {
+                entries.push((game_index, seconds));
+            }
+        }
         game.seconds += seconds;
         *total += seconds;
         from = until;
@@ -553,40 +566,113 @@ fn statistics_allocate(
     Ok(())
 }
 
+#[derive(Default)]
+struct BreakdownAccumulator {
+    seconds: f64,
+    games: i64,
+    sessions: i64,
+    top_game_seconds: f64,
+    top_game_name: String,
+}
+
+impl BreakdownAccumulator {
+    fn add_game(&mut self, game: &StatisticsGame) {
+        self.seconds += game.seconds;
+        self.games += 1;
+        self.sessions += game.session_count;
+        if game.seconds > self.top_game_seconds
+            || (game.seconds == self.top_game_seconds && game.name < self.top_game_name)
+        {
+            self.top_game_seconds = game.seconds;
+            self.top_game_name = game.name.clone();
+        }
+    }
+}
+
 fn breakdown_entries(
-    totals: HashMap<String, (f64, i64)>,
+    totals: HashMap<String, BreakdownAccumulator>,
     total_seconds: f64,
     max_items: Option<usize>,
 ) -> Vec<Value> {
-    let mut rows: Vec<(String, f64, i64)> = totals
+    let mut rows: Vec<(String, BreakdownAccumulator)> = totals
         .into_iter()
-        .filter(|(_, (secs, _))| *secs > 0.0)
-        .map(|(k, (s, c))| (k, s, c))
+        .filter(|(_, acc)| acc.seconds > 0.0)
         .collect();
-    rows.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows.sort_unstable_by(|a, b| {
+        b.1.seconds
+            .total_cmp(&a.1.seconds)
+            .then_with(|| a.0.cmp(&b.0))
+    });
     if let Some(limit) = max_items {
         if rows.len() > limit {
             let tail = rows.split_off(limit - 1);
-            let other_secs: f64 = tail.iter().map(|(_, s, _)| *s).sum();
-            let other_games: i64 = tail.iter().map(|(_, _, c)| *c).sum();
-            rows.push(("__other__".to_string(), other_secs, other_games));
+            let mut other = BreakdownAccumulator::default();
+            for (_, acc) in tail {
+                other.seconds += acc.seconds;
+                other.games += acc.games;
+                other.sessions += acc.sessions;
+                if acc.top_game_seconds > other.top_game_seconds {
+                    other.top_game_seconds = acc.top_game_seconds;
+                    other.top_game_name = acc.top_game_name;
+                }
+            }
+            rows.push(("__other__".to_string(), other));
         }
     }
     rows.into_iter()
-        .map(|(key, secs, games)| {
+        .map(|(key, acc)| {
             let share = if total_seconds > 0.0 {
-                ((secs / total_seconds) * 1000.0).round() / 1000.0
+                ((acc.seconds / total_seconds) * 1000.0).round() / 1000.0
             } else {
                 0.0
             };
             json!({
                 "key": key,
-                "seconds": secs.round() as i64,
-                "games": games,
-                "share": share
+                "seconds": acc.seconds.round() as i64,
+                "games": acc.games,
+                "sessions": acc.sessions,
+                "share": share,
+                "topGame": {
+                    "name": acc.top_game_name,
+                    "seconds": acc.top_game_seconds.round() as i64
+                }
             })
         })
         .collect()
+}
+
+fn day_top_games_json(
+    day_games: &HashMap<NaiveDate, Vec<(usize, f64)>>,
+    games: &[StatisticsGame],
+    date: NaiveDate,
+) -> (usize, Vec<Value>) {
+    let Some(entries) = day_games.get(&date) else {
+        return (0, Vec::new());
+    };
+    let mut nonzero: Vec<(usize, f64)> = entries
+        .iter()
+        .copied()
+        .filter(|(_, secs)| secs.round() >= 1.0)
+        .collect();
+    if nonzero.is_empty() {
+        return (0, Vec::new());
+    }
+    nonzero.sort_unstable_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| games[a.0].name.cmp(&games[b.0].name))
+    });
+    let total_games = nonzero.len();
+    let top = nonzero
+        .into_iter()
+        .take(3)
+        .map(|(idx, secs)| {
+            json!({
+                "name": games[idx].name,
+                "seconds": secs.round() as i64
+            })
+        })
+        .collect();
+    (total_games, top)
 }
 
 fn statistics_from_rows(
@@ -595,9 +681,11 @@ fn statistics_from_rows(
     days: i64,
     as_of: DateTime<Local>,
 ) -> DbResult<Value> {
-    let mut games: HashMap<String, StatisticsGame> = HashMap::new();
+    let mut games: Vec<StatisticsGame> = Vec::new();
+    let mut game_indices: HashMap<String, usize> = HashMap::new();
     let mut day_seconds: BTreeMap<NaiveDate, f64> = BTreeMap::new();
     let mut day_sessions: HashMap<NaiveDate, i64> = HashMap::new();
+    let mut day_games: HashMap<NaiveDate, Vec<(usize, f64)>> = HashMap::new();
     let mut cache = LocalDayCache::default();
     let mut invalid_sessions = 0_i64;
     let mut valid_session_count = 0_i64;
@@ -606,6 +694,10 @@ fn statistics_from_rows(
     let mut eligible_seconds = 0_f64;
     let mut credited = 0_f64;
     let now = as_of.timestamp_millis();
+    let today = as_of.date_naive();
+    let year_cutoff = today
+        .checked_sub_signed(chrono::Duration::days(366))
+        .unwrap_or(NaiveDate::MIN);
     for row in rows {
         let start = DateTime::parse_from_rfc3339(&row.start);
         let end = DateTime::parse_from_rfc3339(&row.finish);
@@ -633,9 +725,12 @@ fn statistics_from_rows(
         if end == start && raw == 0 {
             continue;
         }
-        let game = games
-            .entry(row.game_id.clone())
-            .or_insert_with(|| StatisticsGame {
+        let game_idx = if let Some(&idx) = game_indices.get(&row.game_id) {
+            idx
+        } else {
+            let idx = games.len();
+            game_indices.insert(row.game_id.clone(), idx);
+            games.push(StatisticsGame {
                 id: row.game_id,
                 name: row.name,
                 source: row.source,
@@ -646,8 +741,13 @@ fn statistics_from_rows(
                 last_played_at: row.finish.clone(),
                 last_time: i64::MIN,
                 seconds: 0.0,
+                session_count: 0,
+                longest_session_seconds: 0.0,
                 events: Vec::new(),
             });
+            idx
+        };
+        let game = &mut games[game_idx];
         if end > game.last_time {
             game.last_time = end;
             game.last_played_at = row.finish;
@@ -659,6 +759,10 @@ fn statistics_from_rows(
             continue;
         }
         valid_session_count += 1;
+        game.session_count += 1;
+        if credit > game.longest_session_seconds {
+            game.longest_session_seconds = credit;
+        }
         if credit > longest_session_seconds {
             longest_session_seconds = credit;
         }
@@ -680,7 +784,7 @@ fn statistics_from_rows(
             opening: false,
         });
     }
-    for game in games.values_mut() {
+    for (game_idx, game) in games.iter_mut().enumerate() {
         game.events
             .sort_unstable_by(|a, b| a.at.cmp(&b.at).then_with(|| a.opening.cmp(&b.opening)));
         let events = std::mem::take(&mut game.events);
@@ -701,7 +805,10 @@ fn statistics_from_rows(
                             time,
                             top.rate,
                             game,
+                            game_idx,
+                            year_cutoff,
                             &mut day_seconds,
+                            &mut day_games,
                             &mut credited,
                             &mut cache,
                         )?;
@@ -724,7 +831,6 @@ fn statistics_from_rows(
             previous = Some(time);
         }
     }
-    let today = as_of.date_naive();
     let date_back = |back: i64| -> DbResult<NaiveDate> {
         today
             .checked_sub_signed(chrono::Duration::days(back))
@@ -741,9 +847,15 @@ fn statistics_from_rows(
     let mut daily = Vec::with_capacity(days as usize);
     for back in (0..days).rev() {
         let date = date_back(back)?;
+        let secs = day_seconds.get(&date).copied().unwrap_or(0.0).round() as i64;
+        let sess = day_sessions.get(&date).copied().unwrap_or(0);
+        let (game_count, top_games) = day_top_games_json(&day_games, &games, date);
         daily.push(json!({
             "date": date.format("%Y-%m-%d").to_string(),
-            "seconds": day_seconds.get(&date).copied().unwrap_or(0.0).round() as i64
+            "seconds": secs,
+            "sessions": sess,
+            "gameCount": game_count,
+            "topGames": top_games
         }));
     }
 
@@ -791,10 +903,13 @@ fn statistics_from_rows(
             } else {
                 4
             };
+            let (game_count, top_games) = day_top_games_json(&day_games, &games, date);
             json!({
                 "date": date.format("%Y-%m-%d").to_string(),
                 "seconds": secs,
                 "sessions": sess,
+                "gameCount": game_count,
+                "topGames": top_games,
                 "level": level
             })
         })
@@ -838,23 +953,23 @@ fn statistics_from_rows(
     }
 
     // Playtime breakdowns by storefront, genre, and play status.
-    let mut by_source: HashMap<String, (f64, i64)> = HashMap::new();
-    let mut by_genre: HashMap<String, (f64, i64)> = HashMap::new();
-    let mut by_status: HashMap<String, (f64, i64)> = HashMap::new();
-    for game in games.values() {
+    let mut by_source: HashMap<String, BreakdownAccumulator> = HashMap::new();
+    let mut by_genre: HashMap<String, BreakdownAccumulator> = HashMap::new();
+    let mut by_status: HashMap<String, BreakdownAccumulator> = HashMap::new();
+    for game in &games {
         if game.seconds <= 0.0 {
             continue;
         }
-        let s = by_source.entry(game.source.clone()).or_default();
-        s.0 += game.seconds;
-        s.1 += 1;
+        by_source
+            .entry(game.source.clone())
+            .or_default()
+            .add_game(game);
         let genre_key = game.genre.trim().to_string();
-        let g = by_genre.entry(genre_key).or_default();
-        g.0 += game.seconds;
-        g.1 += 1;
-        let st = by_status.entry(game.play_status.clone()).or_default();
-        st.0 += game.seconds;
-        st.1 += 1;
+        by_genre.entry(genre_key).or_default().add_game(game);
+        by_status
+            .entry(game.play_status.clone())
+            .or_default()
+            .add_game(game);
     }
     let breakdowns = json!({
         "bySource": breakdown_entries(by_source, credited, None),
@@ -868,15 +983,22 @@ fn statistics_from_rows(
         0
     };
 
-    let mut recent = games.into_values().collect::<Vec<_>>();
-    recent.sort_unstable_by(|a, b| b.last_time.cmp(&a.last_time).then_with(|| a.id.cmp(&b.id)));
-    let recent_games = recent
+    games.sort_unstable_by(|a, b| b.last_time.cmp(&a.last_time).then_with(|| a.id.cmp(&b.id)));
+    let recent_games = games
         .into_iter()
         .take(8)
         .map(|game| {
+            let share = if credited > 0.0 {
+                ((game.seconds / credited) * 1000.0).round() / 1000.0
+            } else {
+                0.0
+            };
             json!({
                 "id":game.id,"name":game.name,"source":game.source,"cover":game.cover,
                 "icon":game.icon,"seconds":game.seconds.round() as i64,
+                "sessions":game.session_count,
+                "longestSeconds":game.longest_session_seconds.round() as i64,
+                "share":share,
                 "lastPlayedAt":game.last_played_at
             })
         })
@@ -3681,11 +3803,26 @@ mod tests {
             assert_eq!(stats["meta"]["invalidSessions"], 1);
             assert_eq!(
                 stats["daily"][4],
-                json!({"date":"2026-11-03","seconds":600})
+                json!({
+                    "date": "2026-11-03",
+                    "seconds": 600,
+                    "sessions": 2,
+                    "gameCount": 1,
+                    "topGames": [{"name": "Main", "seconds": 600}]
+                })
             );
             assert_eq!(
                 stats["daily"][5],
-                json!({"date":"2026-11-04","seconds":2400})
+                json!({
+                    "date": "2026-11-04",
+                    "seconds": 2400,
+                    "sessions": 1,
+                    "gameCount": 2,
+                    "topGames": [
+                        {"name": "Bonus", "seconds": 1800},
+                        {"name": "Main", "seconds": 600}
+                    ]
+                })
             );
             assert_eq!(db.get(main_id).unwrap()["total_play_seconds"], 0);
             assert!(db.get_statistics(91).is_err());
@@ -5038,10 +5175,22 @@ mod tests {
 
             let by_source = stats["breakdowns"]["bySource"].as_array().unwrap();
             assert_eq!(by_source.len(), 4);
+            assert!(by_source[0]["sessions"].as_i64().unwrap() > 0);
+            assert!(by_source[0]["topGame"]["seconds"].as_i64().unwrap() > 0);
             let by_genre = stats["breakdowns"]["byGenre"].as_array().unwrap();
             assert_eq!(by_genre.len(), 4);
             let by_status = stats["breakdowns"]["byStatus"].as_array().unwrap();
             assert_eq!(by_status.len(), 4);
+
+            let today_bar = stats["daily"].as_array().unwrap().last().unwrap();
+            assert!(today_bar["sessions"].as_i64().unwrap() > 0);
+            assert!(today_bar["gameCount"].as_u64().unwrap() > 0);
+            assert!(!today_bar["topGames"].as_array().unwrap().is_empty());
+
+            let recent0 = &stats["recentGames"].as_array().unwrap()[0];
+            assert!(recent0["sessions"].as_i64().unwrap() > 0);
+            assert!(recent0["longestSeconds"].as_i64().unwrap() > 0);
+            assert!(recent0["share"].as_f64().unwrap() > 0.0);
 
             let csv = format_statistics_csv(&stats);
             assert!(csv.starts_with("section,key,label,seconds,count,share\n"));

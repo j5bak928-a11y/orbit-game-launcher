@@ -2,6 +2,13 @@
 
 This changelog covers the changes users receive with Orbit's Windows desktop releases. **Starting with 0.3.4, native Rust/Tauri 2 is the sole Orbit Launcher application** (Electron has been retired and removed). Starting with **0.3.6**, in-app updates verify Ed25519 signatures via GitHub Releases (`latest.json`), while manual installers remain Authenticode-unsigned. Release files appear on [GitHub Releases](https://github.com/j5bak928-a11y/orbit-game-launcher/releases); check the version and `SHA256SUMS.txt` before installing.
 
+## 0.6.1 — Interactive Statistics Tooltips
+
+### Interactive Hover Details on Gaming Statistics
+- **Rich Chart & Heatmap Tooltips:** Hovering or focusing any bar in the 30-day playtime chart or any cell in the 12-month activity heatmap now shows an instant Orbit tooltip with the full date, total playtime, session count, active game count, and top games played that day.
+- **Breakdown, Summary & Recent Game Tooltips:** Hovering or focusing playtime breakdowns (platform, genre, status), summary KPI tiles, or recently played game rows displays share of total time, daily/per-game averages, session counts, top games, and longest sessions without cluttering the layout.
+- **Complete 5-Language & Accessibility Support:** All tooltip strings are translated across English, Dutch, German, French, and Spanish, replace delayed native browser `title` tooltips on chart bars and heatmap cells, and support keyboard focus and reduced-motion preferences.
+
 ## 0.6.0 — Orbit Intelligence (Local Insights & Smarter Discovery)
 
 - **Rich Playtime Analytics:** Upgraded **Statistics** with a 12-month (365-day) calendar activity heatmap, current and longest play streaks, average and longest session length, playtime breakdowns by storefront, genre, and play status, and one-click CSV/JSON export with spreadsheet formula-injection protection. Backed by an indexed SQLite query executing in `< 50 ms` on 10,000+ session rows.

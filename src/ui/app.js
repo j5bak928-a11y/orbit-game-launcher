@@ -382,14 +382,221 @@ function statisticsDate(date){
  const parsed=new Date(`${date}T12:00:00`);
  return Number.isNaN(parsed.getTime())?t('Unknown date'):(window.OrbitI18n?.formatDate?.(parsed,{month:'short',day:'numeric'})??new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'}).format(parsed));
 }
+function statisticsFullDate(date){
+ if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return t('Unknown date');
+ const parsed=new Date(`${date}T12:00:00`);
+ return Number.isNaN(parsed.getTime())?t('Unknown date'):(window.OrbitI18n?.formatDate?.(parsed,{weekday:'short',month:'short',day:'numeric',year:'numeric'})??new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'}).format(parsed));
+}
 function statisticsMonthShort(date){
  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return '';
  const parsed=new Date(`${date}T12:00:00`);
  return Number.isNaN(parsed.getTime())?'':(window.OrbitI18n?.formatDate?.(parsed,{month:'short'})??new Intl.DateTimeFormat(undefined,{month:'short'}).format(parsed));
 }
-function statisticsHeatmapPanel(heatmap,activeDaysYear){
- if(!Array.isArray(heatmap)||!heatmap.length)return '';
- const cells=heatmap.filter(day=>typeof day?.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day.date)).slice(-366);
+function statisticsBreakdownLabel(group,key){
+ if(group==='bySource')return key==='folder'?t('Local'):key==='manual'?t('Manual'):t(sourceNames[key]||'Unknown');
+ if(group==='byGenre')return key==='__other__'?t('Other genres'):key?key:t('Unspecified');
+ return key?statusLabel(key):t('No status');
+}
+function visibleStatisticsDaily(result){
+ return Array.isArray(result?.daily)?result.daily.filter(day=>typeof day?.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day.date)).slice(-30):[];
+}
+function visibleStatisticsHeatmap(result){
+ return Array.isArray(result?.heatmap)?result.heatmap.filter(day=>typeof day?.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day.date)).slice(-366):[];
+}
+function visibleStatisticsBreakdown(result,group){
+ const raw=result?.breakdowns?.[group];
+ return Array.isArray(raw)?raw.filter(item=>nonnegativeSeconds(item?.seconds)>0):[];
+}
+function visibleStatisticsRecent(result){
+ return Array.isArray(result?.recentGames)?result.recentGames.slice(0,8):[];
+}
+let statisticsHoverTarget=null,statisticsScrollAnchor=null;
+function captureStatisticsAnchor(target){
+ const scroller=el('main-scroll'),heat=target?.closest?.('.heatmap-scroll'),rect=target.getBoundingClientRect();
+ return {scrollTop:scroller?scroller.scrollTop:0,heatScrollLeft:heat?heat.scrollLeft:0,x:rect.left,y:rect.top};
+}
+function ensureStatisticsTooltip(){
+ let tip=el('statistics-tooltip');
+ if(tip)return tip;
+ tip=document.createElement('div');
+ tip.id='statistics-tooltip';
+ tip.className='statistics-tooltip';
+ tip.setAttribute('role','tooltip');
+ tip.hidden=true;
+ document.body.appendChild(tip);
+ return tip;
+}
+function hideStatisticsTooltip(){
+ statisticsHoverTarget=null;
+ statisticsScrollAnchor=null;
+ const tip=el('statistics-tooltip');
+ if(tip){tip.hidden=true;tip.innerHTML='';}
+ for(const node of document.querySelectorAll('#statistics-content .is-stat-active'))node.classList.remove('is-stat-active');
+}
+function renderDayTooltipBody(day,kickerText=''){
+ if(!day)return '';
+ const secs=nonnegativeSeconds(day.seconds);
+ const sessions=Number.isFinite(Number(day.sessions))?Math.max(0,Math.floor(Number(day.sessions))):null;
+ const gameCount=Number.isFinite(Number(day.gameCount))?Math.max(0,Math.floor(Number(day.gameCount))):null;
+ const topGames=Array.isArray(day.topGames)?day.topGames.filter(g=>g&&typeof g.name==='string'&&nonnegativeSeconds(g.seconds)>0).slice(0,3):[];
+ const metaParts=[];
+ if(sessions!==null&&sessions>0)metaParts.push(t(sessions===1?'{count} session':'{count} sessions',{count:formatNumber(sessions)}));
+ if(gameCount!==null&&gameCount>0)metaParts.push(t(gameCount===1?'{count} game':'{count} games',{count:formatNumber(gameCount)}));
+ const moreGames=gameCount!==null&&gameCount>topGames.length?gameCount-topGames.length:0;
+ const rows=topGames.map(g=>`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${esc(g.name)}</span><span class="statistics-tooltip-val">${esc(statisticsTime(g.seconds))}</span></div>`).join('');
+ const extra=moreGames>0?`<div class="statistics-tooltip-extra">${esc(t(moreGames===1?'+{count} more game':'+{count} more games',{count:formatNumber(moreGames)}))}</div>`:'';
+ return `${kickerText?`<span class="statistics-tooltip-kicker">${esc(kickerText)}</span>`:''}<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${esc(statisticsFullDate(day.date))}</strong><span class="statistics-tooltip-time">${esc(secs>0?statisticsTime(secs):t('No recorded playtime'))}</span></div>${metaParts.length?`<div class="statistics-tooltip-meta">${esc(metaParts.join(' · '))}</div>`:secs<=0?`<div class="statistics-tooltip-meta">${tr('No sessions recorded')}</div>`:''}${rows?`<div class="statistics-tooltip-rows">${rows}${extra}</div>`:''}`;
+}
+function buildStatisticsTooltipHtml(target){
+ if(state.route!=='statistics'||state.statistics.status!=='ready'||!state.statistics.data||!target)return '';
+ const result=state.statistics.data,totals=result.totals||{};
+ const kind=target.dataset.statKind,idx=Number(target.dataset.statIndex);
+ if(kind==='daily'){
+  const daily=visibleStatisticsDaily(result);
+  return renderDayTooltipBody(daily[idx]);
+ }
+ if(kind==='heatmap'){
+  const cells=visibleStatisticsHeatmap(result);
+  return renderDayTooltipBody(cells[idx]);
+ }
+ if(kind==='breakdown'){
+  const group=target.dataset.statGroup;
+  const list=visibleStatisticsBreakdown(result,group);
+  const item=list[idx];if(!item)return '';
+  const secs=nonnegativeSeconds(item.seconds),games=nonnegativeSeconds(item.games);
+  const pct=Math.max(0,Math.min(100,Math.round((Number(item.share)||0)*100)));
+  const sessions=Number.isFinite(Number(item.sessions))?Math.max(0,Math.floor(Number(item.sessions))):0;
+  const rows=[
+   `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Games played')}</span><span class="statistics-tooltip-val">${formatNumber(games)}</span></div>`,
+   ...(sessions>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Sessions')}</span><span class="statistics-tooltip-val">${formatNumber(sessions)}</span></div>`]:[]),
+   ...(games>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Average per game')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(Math.round(secs/games)))}</span></div>`]:[]),
+   ...(item.topGame?.name?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Top game')}: ${esc(item.topGame.name)}</span><span class="statistics-tooltip-val">${esc(statisticsTime(item.topGame.seconds))}</span></div>`]:[])
+  ].join('');
+  return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${esc(statisticsBreakdownLabel(group,item.key))}</strong><span class="statistics-tooltip-time">${esc(statisticsTime(secs))}</span></div><div class="statistics-tooltip-meta">${esc(t('{pct}% of total',{pct:formatNumber(pct)}))}</div><div class="statistics-tooltip-rows">${rows}</div>`;
+ }
+ if(kind==='recent'){
+  const game=visibleStatisticsRecent(result)[idx];if(!game)return '';
+  const secs=nonnegativeSeconds(game.seconds);
+  const sessions=Number.isFinite(Number(game.sessions))?Math.max(0,Math.floor(Number(game.sessions))):0;
+  const longSec=nonnegativeSeconds(game.longestSeconds);
+  const sharePct=Number.isFinite(Number(game.share))&&Number(game.share)>0?Math.max(1,Math.round(Number(game.share)*100)):0;
+  const rows=[
+   ...(sessions>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Sessions')}</span><span class="statistics-tooltip-val">${formatNumber(sessions)}</span></div>`]:[]),
+   ...(longSec>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Longest session')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(longSec))}</span></div>`]:[]),
+   `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Last played')}</span><span class="statistics-tooltip-val">${esc(formatDate(game.lastPlayedAt))}</span></div>`
+  ].join('');
+  return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${esc(game.name||t('Unknown game'))}</strong><span class="statistics-tooltip-time">${esc(statisticsTime(secs))}</span></div><div class="statistics-tooltip-meta">${tr(sourceNames[game.source]||'Recorded game')}${sharePct?` · ${esc(t('{pct}% of total',{pct:formatNumber(sharePct)}))}`:''}</div><div class="statistics-tooltip-rows">${rows}</div>`;
+ }
+ if(kind==='metric'){
+  const daily=visibleStatisticsDaily(result);
+  const lastDay=daily.length?daily[daily.length-1]:null;
+  if(idx===0){
+   if(lastDay)return renderDayTooltipBody(lastDay,t('Today'));
+  }
+  if(idx===1||idx===2){
+   const windowDays=idx===1?7:30;
+   const slice=daily.slice(-windowDays);
+   const total=nonnegativeSeconds(idx===1?totals.week:totals.month);
+   const active=slice.filter(d=>nonnegativeSeconds(d.seconds)>0).length;
+   const sessTotal=slice.reduce((sum,d)=>sum+nonnegativeSeconds(d.sessions),0);
+   const allTime=nonnegativeSeconds(totals.allTime);
+   const pct=allTime>0?Math.round((total/allTime)*100):0;
+   const rows=[
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Daily average')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(Math.round(total/windowDays)))}</span></div>`,
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr(idx===1?'Active days (7d)':'Active days (30d)')}</span><span class="statistics-tooltip-val">${formatNumber(active)} / ${formatNumber(windowDays)}</span></div>`,
+    ...(sessTotal>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Sessions')}</span><span class="statistics-tooltip-val">${formatNumber(sessTotal)}</span></div>`]:[]),
+    ...(allTime>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Share of total')}</span><span class="statistics-tooltip-val">${formatNumber(pct)}%</span></div>`]:[])
+   ].join('');
+   return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${tr(idx===1?'Last 7 days':'Last 30 days')}</strong><span class="statistics-tooltip-time">${esc(statisticsTime(total))}</span></div><div class="statistics-tooltip-rows">${rows}</div>`;
+  }
+  if(idx===3){
+   const total=nonnegativeSeconds(totals.allTime);
+   const sess=result.sessions||{};
+   const streaks=result.streaks||{};
+   const sessCount=nonnegativeSeconds(sess.count),longSec=nonnegativeSeconds(sess.longestSeconds);
+   const totalActive=nonnegativeSeconds(streaks.totalActiveDays);
+   const rows=[
+    ...(sessCount>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Sessions')}</span><span class="statistics-tooltip-val">${formatNumber(sessCount)}</span></div>`]:[]),
+    ...(totalActive>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Lifetime active days')}</span><span class="statistics-tooltip-val">${formatNumber(totalActive)}</span></div>`]:[]),
+    ...(totalActive>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Daily average')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(Math.round(total/totalActive)))}</span></div>`]:[]),
+    ...(longSec>0?[`<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Longest session')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(longSec))}</span></div>`]:[])
+   ].join('');
+   return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${tr('All recorded time')}</strong><span class="statistics-tooltip-time">${esc(statisticsTime(total))}</span></div><div class="statistics-tooltip-meta">${tr('All tracked days')}</div>${rows?`<div class="statistics-tooltip-rows">${rows}</div>`:''}`;
+  }
+ }
+ if(kind==='insight'){
+  const key=target.dataset.statKey;
+  const daily=visibleStatisticsDaily(result);
+  if(key==='best'){
+   const best=daily.reduce((w,d)=>nonnegativeSeconds(d.seconds)>nonnegativeSeconds(w?.seconds)?d:w,null);
+   if(best)return renderDayTooltipBody(best,t('Best day · last 30 days'));
+  }
+  if(key==='trend'){
+   const lastSeven=daily.slice(-7).reduce((total,d)=>total+nonnegativeSeconds(d.seconds),0);
+   const prevSeven=daily.slice(-14,-7).reduce((total,d)=>total+nonnegativeSeconds(d.seconds),0);
+   const pct=prevSeven>0?Math.round(((lastSeven-prevSeven)/prevSeven)*100):null;
+   const deltaLabel=pct===null?'':pct>=0?t('+{pct}% vs previous 7 days',{pct:formatNumber(pct)}):t('{pct}% vs previous 7 days',{pct:formatNumber(pct)});
+   const rows=[
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Daily average')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(Math.round(lastSeven/7)))}</span></div>`,
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Previous 7 days')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(prevSeven))}</span></div>`
+   ].join('');
+   return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${tr('7-day trend')}</strong><span class="statistics-tooltip-time">${esc(statisticsTime(lastSeven))}</span></div>${deltaLabel?`<div class="statistics-tooltip-meta">${esc(deltaLabel)}</div>`:''}<div class="statistics-tooltip-rows">${rows}</div>`;
+  }
+  if(key==='streak'){
+   const st=result.streaks||{};
+   const rows=[
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('12-month activity heatmap')}</span><span class="statistics-tooltip-val">${formatNumber(nonnegativeSeconds(st.activeDaysYear))}</span></div>`,
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Lifetime active days')}</span><span class="statistics-tooltip-val">${formatNumber(nonnegativeSeconds(st.totalActiveDays))}</span></div>`
+   ].join('');
+   return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${tr('Current play streak')}</strong><span class="statistics-tooltip-time">${formatNumber(nonnegativeSeconds(st.current))} ${tr(nonnegativeSeconds(st.current)===1?'day':'days')}</span></div><div class="statistics-tooltip-rows">${rows}</div>`;
+  }
+  if(key==='session'){
+   const sess=result.sessions||{};
+   const rows=[
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Longest session')}</span><span class="statistics-tooltip-val">${esc(statisticsTime(nonnegativeSeconds(sess.longestSeconds)))}</span></div>`,
+    `<div class="statistics-tooltip-row"><span class="statistics-tooltip-name">${tr('Sessions')}</span><span class="statistics-tooltip-val">${formatNumber(nonnegativeSeconds(sess.count))}</span></div>`
+   ].join('');
+   return `<div class="statistics-tooltip-head"><strong class="statistics-tooltip-title">${tr('Average session')}</strong><span class="statistics-tooltip-time">${esc(statisticsTime(nonnegativeSeconds(sess.averageSeconds)))}</span></div><div class="statistics-tooltip-rows">${rows}</div>`;
+  }
+ }
+ return '';
+}
+function positionStatisticsTooltip(target,point=null){
+ const tip=el('statistics-tooltip');
+ if(!tip||tip.hidden||!target?.isConnected)return;
+ const rect=target.getBoundingClientRect();
+ const tipRect=tip.getBoundingClientRect();
+ const vw=document.documentElement.clientWidth||window.innerWidth;
+ const vh=document.documentElement.clientHeight||window.innerHeight;
+ const anchorX=rect.left+rect.width/2;
+ const left=Math.max(8,Math.min(anchorX-tipRect.width/2,vw-tipRect.width-8));
+ let anchorTop=rect.top;
+ if(target.classList.contains('statistics-bar-slot')){
+  const fill=target.querySelector('.statistics-bar');
+  const fillTop=fill?fill.getBoundingClientRect().top:rect.bottom;
+  anchorTop=point&&Number.isFinite(point.y)?Math.min(fillTop,point.y):fillTop;
+ }
+ let top=anchorTop-tipRect.height-10;
+ if(top<8)top=Math.min(vh-tipRect.height-8,Math.max(8,rect.bottom+10));
+ tip.style.left=`${Math.round(left)}px`;
+ tip.style.top=`${Math.round(top)}px`;
+}
+function showStatisticsTooltip(target,point=null){
+ const html=buildStatisticsTooltipHtml(target);
+ if(!html){hideStatisticsTooltip();return;}
+ if(statisticsHoverTarget!==target){
+  for(const node of document.querySelectorAll('#statistics-content .is-stat-active'))node.classList.remove('is-stat-active');
+  statisticsHoverTarget=target;
+  statisticsScrollAnchor=captureStatisticsAnchor(target);
+  target.classList.add('is-stat-active');
+  const tip=ensureStatisticsTooltip();
+  tip.innerHTML=html;
+  tip.hidden=false;
+ }
+ positionStatisticsTooltip(target,point);
+}
+function statisticsHeatmapPanel(result){
+ const cells=visibleStatisticsHeatmap(result);
  if(!cells.length)return '';
  const firstDate=new Date(`${cells[0].date}T12:00:00`);
  const startOffset=Number.isNaN(firstDate.getTime())?0:(firstDate.getDay()+6)%7;
@@ -406,7 +613,7 @@ function statisticsHeatmapPanel(heatmap,activeDaysYear){
   }
  });
  const padMarkup=Array.from({length:startOffset},()=>'<span class="heatmap-cell is-pad" aria-hidden="true"></span>').join('');
- const dayMarkup=cells.map(day=>{
+ const dayMarkup=cells.map((day,index)=>{
   const level=Math.max(0,Math.min(4,Number(day.level)||0));
   const secs=nonnegativeSeconds(day.seconds);
   const sessions=nonnegativeSeconds(day.sessions);
@@ -414,13 +621,13 @@ function statisticsHeatmapPanel(heatmap,activeDaysYear){
   const tip=secs>0
    ? t('{date}: {time} ({count} sessions)',{date:dateText,time:statisticsTime(secs),count:formatNumber(sessions||1)})
    : t('{date}: No recorded playtime',{date:dateText});
-  return `<span class="heatmap-cell level-${level}" title="${esc(tip)}" aria-label="${esc(tip)}"></span>`;
+  return `<span class="heatmap-cell level-${level}" data-stat-kind="heatmap" data-stat-index="${index}" aria-label="${esc(tip)}"></span>`;
  }).join('');
  const weekdayShort=offset=>{
   const ref=new Date(2026,0,5+offset,12,0,0); // 2026-01-05 is Monday
   return window.OrbitI18n?.formatDate?.(ref,{weekday:'short'})??new Intl.DateTimeFormat(undefined,{weekday:'short'}).format(ref);
  };
- const activeCount=nonnegativeSeconds(activeDaysYear);
+ const activeCount=nonnegativeSeconds(result?.streaks?.activeDaysYear);
  const subtitle=activeCount===1
   ? t('{count} active day in the past 12 months',{count:formatNumber(activeCount)})
   : t('{count} active days in the past 12 months',{count:formatNumber(activeCount)});
@@ -440,23 +647,23 @@ function statisticsHeatmapPanel(heatmap,activeDaysYear){
   </div>
  </section>`;
 }
-function statisticsBreakdownGroup(title,items,labelFor){
- const list=Array.isArray(items)?items.filter(item=>nonnegativeSeconds(item?.seconds)>0):[];
+function statisticsBreakdownGroup(title,groupKey,result){
+ const list=visibleStatisticsBreakdown(result,groupKey);
  if(!list.length)return '';
  const top=Math.max(1,...list.map(item=>nonnegativeSeconds(item.seconds)));
- return `<div class="breakdown-group"><h3 class="breakdown-group-title">${tr(title)}</h3><div class="breakdown-rows">${list.map(item=>{
+ return `<div class="breakdown-group"><h3 class="breakdown-group-title">${tr(title)}</h3><div class="breakdown-rows">${list.map((item,index)=>{
   const secs=nonnegativeSeconds(item.seconds);
   const pct=Math.max(0,Math.min(100,Math.round((Number(item.share)||0)*100)));
   const width=Math.max(3,Math.round((secs/top)*100));
   const games=nonnegativeSeconds(item.games);
-  return `<div class="breakdown-row"><div class="breakdown-row-head"><span class="breakdown-label">${esc(labelFor(item.key))}</span><span class="breakdown-value">${esc(statisticsTime(secs))} <small>(${formatNumber(pct)}%)</small></span></div><div class="breakdown-track" aria-hidden="true"><span class="breakdown-fill" style="width:${width}%"></span></div><span class="breakdown-meta">${formatNumber(games)} ${tr(games===1?'game':'games')}</span></div>`;
+  return `<div class="breakdown-row" data-stat-kind="breakdown" data-stat-group="${esc(groupKey)}" data-stat-index="${index}" tabindex="0"><div class="breakdown-row-head"><span class="breakdown-label">${esc(statisticsBreakdownLabel(groupKey,item.key))}</span><span class="breakdown-value">${esc(statisticsTime(secs))} <small>(${formatNumber(pct)}%)</small></span></div><div class="breakdown-track" aria-hidden="true"><span class="breakdown-fill" style="width:${width}%"></span></div><span class="breakdown-meta">${formatNumber(games)} ${tr(games===1?'game':'games')}</span></div>`;
  }).join('')}</div></div>`;
 }
-function statisticsBreakdownsPanel(breakdowns){
- if(!breakdowns||typeof breakdowns!=='object')return '';
- const sourceGroup=statisticsBreakdownGroup('By storefront',breakdowns.bySource,key=>key==='folder'?t('Local'):key==='manual'?t('Manual'):t(sourceNames[key]||'Unknown'));
- const genreGroup=statisticsBreakdownGroup('By genre',breakdowns.byGenre,key=>key==='__other__'?t('Other genres'):key?key:t('Unspecified'));
- const statusGroup=statisticsBreakdownGroup('By play status',breakdowns.byStatus,key=>key?statusLabel(key):t('No status'));
+function statisticsBreakdownsPanel(result){
+ if(!result?.breakdowns||typeof result.breakdowns!=='object')return '';
+ const sourceGroup=statisticsBreakdownGroup('By storefront','bySource',result);
+ const genreGroup=statisticsBreakdownGroup('By genre','byGenre',result);
+ const statusGroup=statisticsBreakdownGroup('By play status','byStatus',result);
  if(!sourceGroup&&!genreGroup&&!statusGroup)return '';
  return `<section class="statistics-panel" aria-labelledby="statistics-breakdowns-title">
   <div class="statistics-panel-head"><div><span class="statistics-kicker">${tr('LIBRARY BREAKDOWN')}</span><h2 class="statistics-panel-title" id="statistics-breakdowns-title">${tr('Playtime breakdowns')}</h2><p class="statistics-panel-subtitle">${tr('Completed sessions grouped by storefront, genre, and play status')}</p></div></div>
@@ -469,14 +676,14 @@ function statisticsContent(){
  if(stats.status==='error')return `<div class="statistics-state" role="status"><span class="statistics-state-icon">${ic('info',24)}</span> <h2 class="statistics-state-title">${tr('Statistics unavailable')}</h2><p class="statistics-state-description">${tr(stats.error||'Could not retrieve session history.')}</p><p class="statistics-state-description">${tr('Library and play controls are still available.')}</p></div>`;
  if(stats.status!=='ready'||!stats.data)return `<div class="statistics-state" role="status"><p class="statistics-state-description">${tr('Open statistics to load your recorded sessions.')}</p></div>`;
  const result=stats.data,totals=result.totals||{},meta=result.meta||{};
- const daily=Array.isArray(result.daily)?result.daily.filter(day=>typeof day?.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day.date)).slice(-30):[];
+ const daily=visibleStatisticsDaily(result);
  const hasDailyTime=daily.some(day=>nonnegativeSeconds(day.seconds)>0);
  const peak=Math.max(1,...daily.map(day=>nonnegativeSeconds(day.seconds)));
  const today=daily.length?daily[daily.length-1].seconds:0;
  const from=daily.length?statisticsDate(daily[0].date):t('Unknown');
  const to=daily.length?statisticsDate(daily[daily.length-1].date):t('Unknown');
  const summary=[['Today',today,'Recorded today'],['Last 7 days',totals.week,'Rolling 7 local days'],['Last 30 days',totals.month,'Rolling 30 local days'],['All recorded time',totals.allTime,'Finished sessions only']];
- const rows=Array.isArray(result.recentGames)?result.recentGames.slice(0,8):[];
+ const rows=visibleStatisticsRecent(result);
  const best=daily.reduce((winner,day)=>nonnegativeSeconds(day.seconds)>nonnegativeSeconds(winner?.seconds)?day:winner,null);
  const lastSeven=daily.slice(-7).reduce((total,day)=>total+nonnegativeSeconds(day.seconds),0);
  const previousSeven=daily.slice(-14,-7).reduce((total,day)=>total+nonnegativeSeconds(day.seconds),0);
@@ -489,21 +696,21 @@ function statisticsContent(){
  const streakCaption=longStreak>0?(longStreak===1?t('Longest streak: {count} day',{count:formatNumber(longStreak)}):t('Longest streak: {count} days',{count:formatNumber(longStreak)})):t('Play on consecutive days to start a streak');
  const sessionValue=sessionCount>0?statisticsTime(avgSec):t('No recorded playtime');
  const sessionCaption=sessionCount>0?t('Longest: {time} · {count} sessions',{time:statisticsTime(longSec),count:formatNumber(sessionCount)}):t('No completed game sessions have been recorded yet.');
- const activityHighlights=(streaks||sessions)?`<div class="statistics-highlights"><div class="statistics-highlight-card"><span class="statistics-insight-icon">${ic('lightning',19)}</span><div class="statistics-insight-body"><span class="statistics-insight-label">${tr('Current play streak')}</span><strong class="statistics-insight-value">${esc(streakValue)}</strong><small class="statistics-insight-caption">${esc(streakCaption)}</small></div></div><div class="statistics-highlight-card"><span class="statistics-insight-icon">${ic('clock',19)}</span><div class="statistics-insight-body"><span class="statistics-insight-label">${tr('Average session')}</span><strong class="statistics-insight-value">${esc(sessionValue)}</strong><small class="statistics-insight-caption">${esc(sessionCaption)}</small></div></div></div>`:'';
+ const activityHighlights=(streaks||sessions)?`<div class="statistics-highlights"><div class="statistics-highlight-card" data-stat-kind="insight" data-stat-key="streak" tabindex="0"><span class="statistics-insight-icon">${ic('lightning',19)}</span><div class="statistics-insight-body"><span class="statistics-insight-label">${tr('Current play streak')}</span><strong class="statistics-insight-value">${esc(streakValue)}</strong><small class="statistics-insight-caption">${esc(streakCaption)}</small></div></div><div class="statistics-highlight-card" data-stat-kind="insight" data-stat-key="session" tabindex="0"><span class="statistics-insight-icon">${ic('clock',19)}</span><div class="statistics-insight-body"><span class="statistics-insight-label">${tr('Average session')}</span><strong class="statistics-insight-value">${esc(sessionValue)}</strong><small class="statistics-insight-caption">${esc(sessionCaption)}</small></div></div></div>`:'';
  const note=nonnegativeSeconds(meta.overlapSeconds)>0?t('Overlapping same-game session time excluded from charts: {time}. ',{time:statisticsTime(meta.overlapSeconds)}):'';
  const adjusted=nonnegativeSeconds(meta.adjustedSeconds)>0?t('Inconsistent session durations adjusted by {time}. ',{time:statisticsTime(meta.adjustedSeconds)}):'';
  const integrity=nonnegativeSeconds(meta.invalidSessions)>0||meta.truncated?t('Some session records were excluded or the available history was limited. '):'';
  const inProgress=nonnegativeSeconds(meta.openSessions)>0?t('{count} in-progress session(s) excluded until completed. ',{count:formatNumber(meta.openSessions)}):'';
- return `<div class="statistics-loaded"><div class="statistics-metrics">${summary.map(([label,value,caption],index)=>`<article class="statistics-metric ${index===1?'featured':''}"><span class="statistics-metric-label">${tr(label)}</span><strong class="statistics-metric-value">${esc(statisticsTime(value))}</strong><small class="statistics-metric-caption">${tr(caption)}</small></article>`).join('')}</div>
-  <div class="statistics-insights"><div class="statistics-insight"><span class="statistics-insight-icon">${ic('trophy',19)}</span> <div class="statistics-insight-body"><span class="statistics-insight-label">${tr('Best day · last 30 days')}</span><strong class="statistics-insight-value">${best&&nonnegativeSeconds(best.seconds)?esc(statisticsTime(best.seconds)):tr('No recorded playtime')} </strong><small class="statistics-insight-caption">${best&&nonnegativeSeconds(best.seconds)?esc(statisticsDate(best.date)):tr('No daily record yet')}</small></div></div><div class="statistics-insight"><span class="statistics-insight-icon">${ic('chart',19)}</span> <div class="statistics-insight-body"><span class="statistics-insight-label">${tr('7-day trend')}</span><strong class="statistics-insight-value">${esc(statisticsTime(lastSeven))} ${tr('this week')}</strong><small class="statistics-insight-caption">${esc(trend)}</small></div></div></div>
+ return `<div class="statistics-loaded"><div class="statistics-metrics">${summary.map(([label,value,caption],index)=>`<article class="statistics-metric ${index===1?'featured':''}" data-stat-kind="metric" data-stat-index="${index}" tabindex="0"><span class="statistics-metric-label">${tr(label)}</span><strong class="statistics-metric-value">${esc(statisticsTime(value))}</strong><small class="statistics-metric-caption">${tr(caption)}</small></article>`).join('')}</div>
+  <div class="statistics-insights"><div class="statistics-insight" data-stat-kind="insight" data-stat-key="best" tabindex="0"><span class="statistics-insight-icon">${ic('trophy',19)}</span> <div class="statistics-insight-body"><span class="statistics-insight-label">${tr('Best day · last 30 days')}</span><strong class="statistics-insight-value">${best&&nonnegativeSeconds(best.seconds)?esc(statisticsTime(best.seconds)):tr('No recorded playtime')} </strong><small class="statistics-insight-caption">${best&&nonnegativeSeconds(best.seconds)?esc(statisticsDate(best.date)):tr('No daily record yet')}</small></div></div><div class="statistics-insight" data-stat-kind="insight" data-stat-key="trend" tabindex="0"><span class="statistics-insight-icon">${ic('chart',19)}</span> <div class="statistics-insight-body"><span class="statistics-insight-label">${tr('7-day trend')}</span><strong class="statistics-insight-value">${esc(statisticsTime(lastSeven))} ${tr('this week')}</strong><small class="statistics-insight-caption">${esc(trend)}</small></div></div></div>
   ${activityHighlights}
   <section class="statistics-panel" aria-labelledby="statistics-chart-title"><div class="statistics-panel-head"><div><span class="statistics-kicker">${tr('PLAYTIME HISTORY')}</span><h2 class="statistics-panel-title" id="statistics-chart-title">${tr('Your last 30 days')}</h2><p class="statistics-panel-subtitle">${esc(from)} – ${esc(to)} · ${tr('local calendar dates')}</p></div><span class="statistics-legend"><i></i> ${tr('Recorded play time')}</span></div>
-   ${hasDailyTime?`<div class="statistics-graph" role="img" aria-label="${tr('Recorded daily playtime from {from} to {to}',{from,to})}"><div class="statistics-bars">${daily.map(day=>`<span class="statistics-bar-slot" title="${esc(statisticsDate(day.date))}: ${esc(statisticsTime(day.seconds))}"><span class="statistics-bar ${nonnegativeSeconds(day.seconds)?'has-time':''}" style="height:${Math.max(3,Math.round(nonnegativeSeconds(day.seconds)/peak*100))}%"></span></span>`).join('')}</div><div class="statistics-axis"><span>${esc(from)}</span><span>${esc(to)}</span></div></div><ul class="statistics-visually-hidden" aria-label="${tr('Daily recorded playtime')}">${daily.map(day=>`<li>${esc(day.date)}: ${esc(statisticsTime(day.seconds))}</li>`).join('')}</ul>`:`<p class="statistics-empty">${tr(daily.length?'No recorded playtime':'No dated sessions are available for this period.')}</p>`}
+   ${hasDailyTime?`<div class="statistics-graph" role="img" aria-label="${tr('Recorded daily playtime from {from} to {to}',{from,to})}"><div class="statistics-bars">${daily.map((day,index)=>`<span class="statistics-bar-slot" data-stat-kind="daily" data-stat-index="${index}" tabindex="0" aria-label="${esc(statisticsDate(day.date))}: ${esc(statisticsTime(day.seconds))}"><span class="statistics-bar ${nonnegativeSeconds(day.seconds)?'has-time':''}" style="height:${Math.max(3,Math.round(nonnegativeSeconds(day.seconds)/peak*100))}%"></span></span>`).join('')}</div><div class="statistics-axis"><span>${esc(from)}</span><span>${esc(to)}</span></div></div><ul class="statistics-visually-hidden" aria-label="${tr('Daily recorded playtime')}">${daily.map(day=>`<li>${esc(day.date)}: ${esc(statisticsTime(day.seconds))}</li>`).join('')}</ul>`:`<p class="statistics-empty">${tr(daily.length?'No recorded playtime':'No dated sessions are available for this period.')}</p>`}
   </section>
-  ${statisticsHeatmapPanel(result.heatmap,streaks?.activeDaysYear)}
-  ${statisticsBreakdownsPanel(result.breakdowns)}
+  ${statisticsHeatmapPanel(result)}
+  ${statisticsBreakdownsPanel(result)}
   <section class="statistics-panel" aria-labelledby="statistics-recent-title"><div class="statistics-panel-head"><div><span class="statistics-kicker">${tr('SESSION RECORDS')}</span><h2 class="statistics-panel-title" id="statistics-recent-title">${tr('Recently played games')}</h2><p class="statistics-panel-subtitle">${tr('Latest games with completed sessions')}</p></div></div>
-   ${rows.length?`<div class="statistics-recent-list">${rows.map(game=>{const art=artwork(game.cover)||artwork(game.icon);return `<div class="statistics-recent-row">${art?`<img src="${art}" loading="lazy" decoding="async" alt="" />`:`<div class="statistics-recent-placeholder" aria-hidden="true">${ic('gamepad',18)}</div>`}<div class="statistics-recent-name"><strong class="statistics-recent-title">${esc(game.name||t('Unknown game'))}</strong><span class="statistics-recent-source">${tr(sourceNames[game.source]||'Recorded game')} · ${esc(formatDate(game.lastPlayedAt))}</span></div><span class="statistics-recent-duration">${esc(statisticsTime(game.seconds))}</span></div>`}).join('')}</div>`:`<p class="statistics-empty">${tr('No completed game sessions have been recorded yet.')}</p>`}
+   ${rows.length?`<div class="statistics-recent-list">${rows.map((game,index)=>{const art=artwork(game.cover)||artwork(game.icon);return `<div class="statistics-recent-row" data-stat-kind="recent" data-stat-index="${index}" tabindex="0">${art?`<img src="${art}" loading="lazy" decoding="async" alt="" />`:`<div class="statistics-recent-placeholder" aria-hidden="true">${ic('gamepad',18)}</div>`}<div class="statistics-recent-name"><strong class="statistics-recent-title">${esc(game.name||t('Unknown game'))}</strong><span class="statistics-recent-source">${tr(sourceNames[game.source]||'Recorded game')} · ${esc(formatDate(game.lastPlayedAt))}</span></div><span class="statistics-recent-duration">${esc(statisticsTime(game.seconds))}</span></div>`}).join('')}</div>`:`<p class="statistics-empty">${tr('No completed game sessions have been recorded yet.')}</p>`}
   </section>
   <p class="statistics-disclaimer"><span class="statistics-info-icon">${ic('info',15)}</span> ${tr('Based on recorded sessions.')} ${esc(note+adjusted+integrity+inProgress)}${tr('Older records may include duplicates or incomplete tracking, and these figures can differ from game library lifetime totals.')}</p>
  </div>`;
@@ -511,6 +718,7 @@ function statisticsContent(){
 function statisticsView(){const canExport=typeof window.orbit?.exportStatistics==='function'&&state.statistics.status==='ready';return `<section class="page statistics-page">${headline(t('ACTIVITY OVERVIEW'),t('Gaming statistics'),t('See how your time is recorded across games. Data stays on your device.'),`<div class="statistics-head-actions">${typeof window.orbit?.exportStatistics==='function'?`<details class="statistics-export-menu"><summary class="secondary-btn statistics-export-summary" aria-label="${tr('Export statistics')}">${ic('download',15)} ${tr('Export')}</summary><div class="statistics-export-panel"><button type="button" class="statistics-export-item" data-action="export-statistics" data-format="csv" ${canExport?'':'disabled'}>${ic('download',14)} ${tr('Export CSV')}</button><button type="button" class="statistics-export-item" data-action="export-statistics" data-format="json" ${canExport?'':'disabled'}>${ic('download',14)} ${tr('Export JSON')}</button></div></details>`:''}<button type="button" class="secondary-btn" data-action="refresh-statistics" ${state.statistics.status==='loading'?'disabled aria-busy="true"':''}>${ic('refresh',16)} ${tr('Refresh')}</button></div>`)}
   <div id="statistics-content" aria-live="polite" aria-atomic="false">${statisticsContent()}</div></section>`;}
 function refreshStatisticsContent(){
+ hideStatisticsTooltip();
  if(state.route!=='statistics')return;
  const content=el('statistics-content');if(content)content.innerHTML=statisticsContent();
  const refresh=document.querySelector('[data-action="refresh-statistics"]');
@@ -695,7 +903,7 @@ function settingsView(){const s=state.settings,folders=s.libraryFolders||[];retu
 }
 function renderShell(){el('app').innerHTML=`<div class="app-shell"><div id="side-slot">${sidebar()}</div><div class="workspace"><div id="top-slot">${topbar()}</div><main class="content-scroll" id="main-scroll" tabindex="-1"><div id="page-slot"></div></main></div></div>`;el('main-scroll').addEventListener('scroll',()=>{if(el('virtual-games')&&!scrollFrame){scrollFrame=requestAnimationFrame(()=>{scrollFrame=null;renderVirtual()})}},{passive:true});renderPage()}
 let scrollFrame=null,previousRenderedRoute=null;
-function renderPage({keepScroll=false}={}){closeGameActions();const slot=el('page-slot'),scroller=el('main-scroll');if(!slot)return;const old=keepScroll?scroller.scrollTop:0;
+function renderPage({keepScroll=false}={}){hideStatisticsTooltip();closeGameActions();const slot=el('page-slot'),scroller=el('main-scroll');if(!slot)return;const old=keepScroll?scroller.scrollTop:0;
  virtualRangeKey=null;virtualGamesRef=null;virtualRunningRef=null;virtualItems=new Map();
  slot.innerHTML=state.route==='home'?home():state.route==='settings'?settingsView():state.route==='statistics'?statisticsView():libraryView();
  if(previousRenderedRoute!==state.route)slot.firstElementChild?.classList.add('page-enter');
@@ -935,8 +1143,8 @@ function openGameActions(trigger,point=null){
  menu.style.left=`${left}px`;menu.style.top=`${top}px`;
  menu.querySelector('[role=menuitem],[role=menuitemradio]')?.focus({preventScroll:true});
 }
-function openModal(type,meta={}){pauseDesktopPadEntry();closeGameActions();if(!state.modal){modalReturnFocus=document.activeElement;modalReturnFocusAction=modalReturnFocus?.dataset.action?{action:modalReturnFocus.dataset.action,id:modalReturnFocus.dataset.id,kind:['card-open-trigger','row-open-trigger','continue-open-trigger','game-menu','hero-detail'].find(name=>modalReturnFocus.classList.contains(name))}:null;}state.modal={type,...meta};renderModal()}
-const WHATS_NEW_VERSION='0.6.0';
+function openModal(type,meta={}){hideStatisticsTooltip();pauseDesktopPadEntry();closeGameActions();if(!state.modal){modalReturnFocus=document.activeElement;modalReturnFocusAction=modalReturnFocus?.dataset.action?{action:modalReturnFocus.dataset.action,id:modalReturnFocus.dataset.id,kind:['card-open-trigger','row-open-trigger','continue-open-trigger','game-menu','hero-detail'].find(name=>modalReturnFocus.classList.contains(name))}:null;}state.modal={type,...meta};renderModal()}
+const WHATS_NEW_VERSION='0.6.1';
 const WHATS_NEW_KEY='orbit.whatsNew.lastAcknowledgedVersion';
 let whatsNewPending=false;
 function markWhatsNewSeen(){
@@ -960,9 +1168,10 @@ function whatsNewDialog(){
  const points=(items)=>items.map(item=>`<li>${tr(item)}</li>`).join('');
  return `<div class="dialog-scrim" data-action="scrim"><section class="dialog wide whats-new-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="whats-new-intro">
  <div class="whats-new-header"><span class="whats-new-eyebrow">${ic('sparkles',15)} ORBIT · v${WHATS_NEW_VERSION}</span><button class="ghost-btn whats-new-close" data-action="close-modal" aria-label="${tr('Close release notes')}">${ic('close',20)}</button>
- <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.6.0')}</p></div>
+ <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.6.1')}</p></div>
  <div class="whats-new-content">
- <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.6.0 — New')}</span><h3>${tr('Orbit Intelligence: rich analytics, notes & ratings, health check, and Xbox 2.0')}</h3></div>
+ <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.6.1 — New')}</span><h3>${tr('Interactive hover details on Gaming statistics')}</h3></div><ul><li>${tr('Hover or focus any bar in the 30-day chart, square in the 12-month activity heatmap, playtime breakdown row, summary metric, or recently played game to inspect exact playtime, sessions, daily averages, share percentages, and top games immediately.')}</li></ul></section>
+ <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.6.0</span><h3>${tr('Orbit Intelligence: rich analytics, notes & ratings, health check, and Xbox 2.0')}</h3></div>
  <ul>${points(['Upgraded Statistics with a 12-month calendar activity heatmap, current and longest play streaks, average and longest session length, storefront/genre/status breakdowns, and CSV/JSON export.','Added per-game personal notes and 1–5 star ratings in Game Details and the editor, searchable from the top bar (including rating: filters and Highest rated sorting) and preserved in backups.','Added an on-demand Library Health Check in Settings to spot missing executables, moved folders, or broken covers with one-click fixes, plus Windows Appx discovery for Xbox / Microsoft Store titles and optional SteamGridDB artwork fallback.'])}</ul></section>
  <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.5.3 — New')}</span><h3>${tr('Smarter manual artwork lookup and automatic hero banners')}</h3></div>
  <ul>${points(['Manual game lookups now match Roman and Arabic numerals (such as Schedule 1 to Schedule I), camelCase filenames, folder version tags, and official store editions while still rejecting demos, soundtracks, and DLCs.','Online artwork search, executable detection, and cover repair now fetch wide hero banners alongside portrait covers so manually added games look sharp in Game Details and Controller Mode.','Selecting an executable in Add Game now automatically checks Steam and Epic Games for cover and banner artwork when online artwork is enabled, alongside local game-folder covers and banners.'])}</ul></section>
@@ -2206,7 +2415,35 @@ document.addEventListener('keydown',event=>{
   }
  }
 });
+document.addEventListener('pointermove',event=>{
+ if(state.route!=='statistics'||state.modal){if(statisticsHoverTarget)hideStatisticsTooltip();return;}
+ const hit=event.target.closest?.('#statistics-content [data-stat-kind]');
+ if(hit)showStatisticsTooltip(hit,{x:event.clientX,y:event.clientY});
+ else if(statisticsHoverTarget)hideStatisticsTooltip();
+});
+document.addEventListener('pointerover',event=>{
+ if(state.route!=='statistics'||state.modal)return;
+ const hit=event.target.closest?.('#statistics-content [data-stat-kind]');
+ if(hit)showStatisticsTooltip(hit,{x:event.clientX,y:event.clientY});
+});
+document.addEventListener('focusin',event=>{
+ if(state.route!=='statistics'||state.modal)return;
+ const hit=event.target.closest?.('#statistics-content [data-stat-kind]');
+ if(hit)showStatisticsTooltip(hit);
+ else if(statisticsHoverTarget)hideStatisticsTooltip();
+});
+document.addEventListener('focusout',event=>{
+ if(statisticsHoverTarget&&(!event.relatedTarget||!el('statistics-content')?.contains(event.relatedTarget)))hideStatisticsTooltip();
+});
 document.addEventListener('scroll',event=>{
+ if(statisticsHoverTarget){
+  if(!statisticsHoverTarget.isConnected)hideStatisticsTooltip();
+  else{
+   const scroller=el('main-scroll'),heat=statisticsHoverTarget.closest?.('.heatmap-scroll'),rect=statisticsHoverTarget.getBoundingClientRect();
+   const currentScroll=scroller?scroller.scrollTop:0,currentHeat=heat?heat.scrollLeft:0;
+   if(!statisticsScrollAnchor||Math.abs(currentScroll-statisticsScrollAnchor.scrollTop)>2||Math.abs(currentHeat-statisticsScrollAnchor.heatScrollLeft)>2||Math.abs(rect.left-statisticsScrollAnchor.x)>6||Math.abs(rect.top-statisticsScrollAnchor.y)>6)hideStatisticsTooltip();
+  }
+ }
  if(!gameActionsTrigger||event.target===el('game-actions-popup'))return;
  const rect=gameActionsTrigger.getBoundingClientRect();
  const currentScroll=el('main-scroll')?.scrollTop||0;
@@ -2214,7 +2451,8 @@ document.addEventListener('scroll',event=>{
  // hover/active scale transitions shift the trigger rect by ~2-3px without scrolling.
  if(!gameActionsAnchor||Math.abs(currentScroll-gameActionsAnchor.scrollTop)>2||Math.abs(rect.x-gameActionsAnchor.x)>6||Math.abs(rect.y-gameActionsAnchor.y)>6)closeGameActions();
 },true);
-window.addEventListener('resize',()=>closeGameActions());
+window.addEventListener('blur',hideStatisticsTooltip);
+window.addEventListener('resize',()=>{hideStatisticsTooltip();closeGameActions();});
 // A wide header/banner is not a portrait cover. Let the icon or gradient
 // show until the user requests a proper portrait via Repair library covers.
 function ensureImageFallback(img){

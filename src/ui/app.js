@@ -1145,7 +1145,7 @@ function openGameActions(trigger,point=null){
  menu.querySelector('[role=menuitem],[role=menuitemradio]')?.focus({preventScroll:true});
 }
 function openModal(type,meta={}){hideStatisticsTooltip();pauseDesktopPadEntry();closeGameActions();if(!state.modal){modalReturnFocus=document.activeElement;modalReturnFocusAction=modalReturnFocus?.dataset.action?{action:modalReturnFocus.dataset.action,id:modalReturnFocus.dataset.id,kind:['card-open-trigger','row-open-trigger','continue-open-trigger','game-menu','hero-detail'].find(name=>modalReturnFocus.classList.contains(name))}:null;}state.modal={type,...meta};renderModal()}
-const WHATS_NEW_VERSION='0.6.1';
+const WHATS_NEW_VERSION='0.6.2';
 const WHATS_NEW_KEY='orbit.whatsNew.lastAcknowledgedVersion';
 let whatsNewPending=false;
 function markWhatsNewSeen(){
@@ -1169,9 +1169,11 @@ function whatsNewDialog(){
  const points=(items)=>items.map(item=>`<li>${tr(item)}</li>`).join('');
  return `<div class="dialog-scrim" data-action="scrim"><section class="dialog wide whats-new-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="whats-new-intro">
  <div class="whats-new-header"><span class="whats-new-eyebrow">${ic('sparkles',15)} ORBIT · v${WHATS_NEW_VERSION}</span><button class="ghost-btn whats-new-close" data-action="close-modal" aria-label="${tr('Close release notes')}">${ic('close',20)}</button>
- <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.6.1')}</p></div>
+ <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.6.2')}</p></div>
  <div class="whats-new-content">
- <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.6.1 — New')}</span><h3>${tr('Interactive hover details on Gaming statistics')}</h3></div><ul><li>${tr('Hover or focus any bar in the 30-day chart, square in the 12-month activity heatmap, playtime breakdown row, summary metric, or recently played game to inspect exact playtime, sessions, daily averages, share percentages, and top games immediately.')}</li></ul></section>
+ <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.6.2 — New')}</span><h3>${tr('Reliability and security fixes')}</h3></div>
+ <ul>${points(['Correcting a play session no longer removes extra seconds when you save without changing the hours or minutes.','Launch arguments that are empty or start with a bracket are now kept when you edit and save a game.','Statistics hover details are now announced by screen readers and can be dismissed with Escape.','Updated the bundled SQLite engine and other components to resolve known security advisories.'])}</ul></section>
+ <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.6.1</span><h3>${tr('Interactive hover details on Gaming statistics')}</h3></div><ul><li>${tr('Hover or focus any bar in the 30-day chart, square in the 12-month activity heatmap, playtime breakdown row, summary metric, or recently played game to inspect exact playtime, sessions, daily averages, share percentages, and top games immediately.')}</li></ul></section>
  <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.6.0</span><h3>${tr('Orbit Intelligence: rich analytics, notes & ratings, health check, and Xbox 2.0')}</h3></div>
  <ul>${points(['Upgraded Statistics with a 12-month calendar activity heatmap, current and longest play streaks, average and longest session length, storefront/genre/status breakdowns, and CSV/JSON export.','Added per-game personal notes and 1–5 star ratings in Game Details and the editor, searchable from the top bar (including rating: filters and Highest rated sorting) and preserved in backups.','Added an on-demand Library Health Check in Settings to spot missing executables, moved folders, or broken covers with one-click fixes, plus Windows Appx discovery for Xbox / Microsoft Store titles and optional SteamGridDB artwork fallback.'])}</ul></section>
  <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.5.3 — New')}</span><h3>${tr('Smarter manual artwork lookup and automatic hero banners')}</h3></div>

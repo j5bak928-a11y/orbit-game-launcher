@@ -2,6 +2,13 @@
 
 This changelog covers the changes users receive with Orbit's Windows desktop releases. **Starting with 0.3.4, native Rust/Tauri 2 is the sole Orbit Launcher application** (Electron has been retired and removed). Starting with **0.3.6**, in-app updates verify Ed25519 signatures via GitHub Releases (`latest.json`), while manual installers remain Authenticode-unsigned. Release files appear on [GitHub Releases](https://github.com/j5bak928-a11y/orbit-game-launcher/releases); check the version and `SHA256SUMS.txt` before installing.
 
+## 0.6.2 — Reliability & Security Fixes
+
+- **Session corrections keep exact playtime:** Saving a play-session correction without changing the hours or minutes no longer drops the session's extra seconds (and lowers the game's total playtime).
+- **Launch arguments survive editing:** Empty launch arguments and arguments starting with `[` are now kept when a game is edited and saved, and a game with such arguments can be saved again instead of showing an "invalid JSON" error.
+- **Accessible statistics tooltips:** Statistics hover details are now linked to the focused item for screen readers (`aria-describedby`) and can be dismissed with **Escape**.
+- **Security updates:** Updated `rusqlite` 0.37 → 0.41 (bundled SQLite via `libsqlite3-sys` 0.39.1, RUSTSEC-2026-0459), `cookie` 0.18.3 (RUSTSEC-2026-0594) and `url` 2.5.9 (RUSTSEC-2026-0592).
+
 ## 0.6.1 — Interactive Statistics Tooltips
 
 ### Interactive Hover Details on Gaming Statistics

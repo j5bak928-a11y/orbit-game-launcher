@@ -2,6 +2,15 @@
 
 This changelog covers the changes users receive with Orbit's Windows desktop releases. **Starting with 0.3.4, native Rust/Tauri 2 is the sole Orbit Launcher application** (Electron has been retired and removed). Starting with **0.3.6**, in-app updates verify Ed25519 signatures via GitHub Releases (`latest.json`), while manual installers remain Authenticode-unsigned. Release files appear on [GitHub Releases](https://github.com/j5bak928-a11y/orbit-game-launcher/releases); check the version and `SHA256SUMS.txt` before installing.
 
+## 0.6.3 — A Clearer Overview
+
+- **Relative play dates:** The Overview hero and Continue playing cards show **Today**, **Yesterday** or **3 days ago** for the past week, then a short date (with the year only for older years), in the language chosen in Orbit. Hovering the hero's date shows the full date.
+- **Playing now label:** The hero's always-shown "In your collection" label is gone; the same spot shows **Playing now** while the featured game is running.
+- **One-line hero details:** The last-played date joins the storefront and playtime on a single line instead of a separate sentence.
+- **Banner art on Continue playing cards:** Cards show the game's banner art as a faded backdrop behind the details (toned down in the light theme); cards without a banner are unchanged.
+- **Smaller installer:** The sidebar logo is now sized for how it is shown, making the installers about 0.4 MB smaller.
+- **Release integrity:** Release builds now run the full JavaScript and Rust checks, refuse to build anything other than the clean, tagged release commit, and generate `SHA256SUMS.txt` automatically.
+
 ## 0.6.2 — Reliability & Security Fixes
 
 - **Session corrections keep exact playtime:** Saving a play-session correction without changing the hours or minutes no longer drops the session's extra seconds (and lowers the game's total playtime).

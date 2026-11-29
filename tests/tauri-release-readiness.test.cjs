@@ -313,3 +313,80 @@ test('Windows release inspector reports invalid SQLite and invalid backup header
   assert.equal(report.backup.expectedHeader, false);
   assert.equal(report.mutatingActions, 0);
 });
+
+test('local release build runs the CI release gates before compiling and finalizes the upload set', () => {
+  const script = read('scripts/windows/build-tauri-local-unsigned.ps1');
+  const at = needle => {
+    const index = script.indexOf(needle);
+    assert.notEqual(index, -1, `build script is missing: ${needle}`);
+    return index;
+  };
+  assert.match(script, /param\(\[switch\]\$SkipRustTests, \[switch\]\$AllowUntaggedBuild\)/);
+  const tagCheck = at('refs/tags/$releaseTag^{commit}');
+  const gates = ['npm.cmd run check', 'npm.cmd test', 'npm.cmd run tauri:stage', 'fmt --manifest-path', 'cargo.exe test --locked --lib']
+    .map(at);
+  const firstCompile = at('tauri build --target $target --no-bundle');
+  assert.ok(gates.every((index, i) => index > tagCheck && (i === 0 || index > gates[i - 1])),
+    'tag check, then check, test, stage, fmt and Rust tests must run in that order');
+  assert.ok(gates.at(-1) < firstCompile, 'every gate must run before the first compile');
+  assert.ok(at("'finalize-local-distribution.ps1') -Distribution $dist") > at("Set-Content -LiteralPath (Join-Path $dist 'manifest.json')"));
+});
+
+function runFinalize(args, cwd) {
+  return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(root, 'scripts', 'windows', 'finalize-local-distribution.ps1'), ...args],
+  {encoding:'utf8', windowsHide:true, timeout:20000, cwd});
+}
+
+test('finalize-local-distribution writes absolute-path SHA256SUMS and archives older builds without deleting', {
+  skip:process.platform !== 'win32'
+}, t => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-finalize-'));
+  t.after(() => fs.rmSync(work, {recursive:true, force:true}));
+  const dist = path.join(work, 'local-distribution');
+  const elsewhere = path.join(work, 'unrelated-cwd');
+  fs.mkdirSync(path.join(dist, 'portable'), {recursive:true});
+  fs.mkdirSync(elsewhere);
+  const write = (name, text) => fs.writeFileSync(path.join(dist, name), text);
+  for (const name of ['Orbit-Launcher-Setup-9.1.0.exe', 'Orbit-Launcher-Setup-9.1.0.exe.sig',
+    'Orbit-Launcher-Portable-9.1.0.zip', 'latest.json']) write(name, `current ${name}`);
+  for (const name of ['Orbit-Launcher-9.0.0.msi', 'Orbit-Launcher-Setup-9.0.0.exe', 'Orbit-Rust-0.3.0-portable.zip'])
+    write(name, `older ${name}`);
+  // A decoy with the current asset's name in the working directory: a relative
+  // path resolved against the process directory would hash this file instead.
+  fs.writeFileSync(path.join(elsewhere, 'latest.json'), 'decoy');
+  fs.writeFileSync(path.join(dist, 'portable', 'orbit-launcher.exe'), 'portable');
+  const msi = path.join(work, 'Orbit Launcher_9.1.0_x64_en-US.msi');
+  fs.writeFileSync(msi, 'bundled msi');
+
+  const run = runFinalize(['-Distribution', path.relative(elsewhere, dist), '-Version', '9.1.0',
+    '-Msi', msi, '-Signed'], elsewhere);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+
+  const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const assets = ['Orbit-Launcher-Setup-9.1.0.exe', 'Orbit-Launcher-Setup-9.1.0.exe.sig',
+    'Orbit-Launcher-9.1.0.msi', 'Orbit-Launcher-Portable-9.1.0.zip', 'latest.json'];
+  const sums = fs.readFileSync(path.join(dist, 'SHA256SUMS.txt'));
+  assert.notEqual(sums[0], 0xef, 'SHA256SUMS.txt must not start with a UTF-8 BOM');
+  assert.equal(sums.toString('utf8'), assets.map(name => `${sha(path.join(dist, name))}  ${name}`).join('\n') + '\n');
+  assert.equal(fs.readFileSync(path.join(dist, 'Orbit-Launcher-9.1.0.msi'), 'utf8'), 'bundled msi');
+  assert.deepEqual(fs.readdirSync(path.join(dist, 'archive')).sort(),
+    ['Orbit-Launcher-9.0.0.msi', 'Orbit-Launcher-Setup-9.0.0.exe', 'Orbit-Rust-0.3.0-portable.zip']);
+  assert.deepEqual(fs.readdirSync(dist).filter(name => name.startsWith('Orbit-')).sort(), assets.slice(0, 4).sort());
+  assert.ok(fs.existsSync(path.join(dist, 'portable', 'orbit-launcher.exe')), 'portable folder is left alone');
+  assert.equal(fs.readFileSync(path.join(elsewhere, 'latest.json'), 'utf8'), 'decoy');
+});
+
+test('finalize-local-distribution fails on a missing asset and writes no checksum file', {
+  skip:process.platform !== 'win32'
+}, t => {
+  const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-finalize-missing-'));
+  t.after(() => fs.rmSync(dist, {recursive:true, force:true}));
+  const msi = path.join(dist, 'bundle.msi');
+  fs.writeFileSync(msi, 'msi');
+  fs.writeFileSync(path.join(dist, 'Orbit-Launcher-Portable-9.1.0.zip'), 'zip');
+  const run = runFinalize(['-Distribution', dist, '-Version', '9.1.0', '-Msi', msi, '-Signed'], dist);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr + run.stdout, /Missing release asset: .*Orbit-Launcher-Setup-9\.1\.0\.exe/);
+  assert.equal(fs.existsSync(path.join(dist, 'SHA256SUMS.txt')), false);
+});

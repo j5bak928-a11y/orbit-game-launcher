@@ -169,8 +169,10 @@ test('Tauri first-run migration must snapshot read-only prior Rust Preview or le
   assert.match(migrate, /std::fs::rename\(&temp_db, &target_db\)/);
   assert.doesNotMatch(migrate, /(?:remove_file|rename)\(\s*&?old/);
   const setup = src.slice(src.indexOf('.setup(move |app|'), src.indexOf('.invoke_handler('));
-  assert.ok(setup.indexOf('import_legacy_library(&data_dir)') <
-    setup.indexOf('LibraryDatabase::open(&data_dir.join("library.sqlite"))'));
+  const importAt = setup.indexOf('import_legacy_library(&data_dir)');
+  const openAt = setup.search(/LibraryDatabase::open\(&?data_dir\.join\("library\.sqlite"\)\)/);
+  assert.ok(importAt !== -1 && openAt !== -1, 'setup must import the legacy library and open library.sqlite');
+  assert.ok(importAt < openAt, 'the legacy library is imported before the database is opened');
 });
 
 test('export/restore dialog cancellation occurs before any file or database mutation', () => {

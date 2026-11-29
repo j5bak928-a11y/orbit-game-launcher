@@ -35,9 +35,7 @@ src-tauri/target/
 src-tauri/gen/
 
 # Local Windows helpers, preview installers and generated visual/QA evidence
-# (keep existing tracked historical reports; never commit newly generated outputs)
+# (renderer tests and CI benchmarks write here; none of it is source)
 assets/bin/
 ready-to-test/
-reports/cinematic-v2/
-reports/poster-cards/
-reports/library-updates/*.png
+reports/

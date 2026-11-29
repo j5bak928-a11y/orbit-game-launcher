@@ -119,7 +119,7 @@ fn validate_collections(library: &Value) -> Result<(), String> {
         if game_ids.len() > MAX_LIBRARY_ROWS
             || game_ids
                 .iter()
-                .any(|gid| gid.as_str().map_or(true, |s| !valid_session_id(s)))
+                .any(|gid| gid.as_str().is_none_or(|s| !valid_session_id(s)))
         {
             return Err(err("Invalid collection game ID in Orbit library."));
         }
@@ -530,7 +530,7 @@ fn decode_artwork(
         let source = encoded
             .as_str()
             .ok_or_else(|| err("Backup contains invalid artwork."))?;
-        if !referenced.contains(name) || source.len() > ((MAX_IMAGE as usize + 2) / 3) * 4 {
+        if !referenced.contains(name) || source.len() > (MAX_IMAGE as usize).div_ceil(3) * 4 {
             return Err(err("Backup contains invalid artwork."));
         }
         let bytes = BASE64
@@ -1186,7 +1186,7 @@ mod tests {
         let cover_name = format!("{}.png", Uuid::new_v4());
         fs::write(src_art.join(&cover_name), png()).unwrap();
 
-        let mut src_db = crate::database::LibraryDatabase::open(&root.join("src.db")).unwrap();
+        let mut src_db = crate::database::LibraryDatabase::open(root.join("src.db")).unwrap();
         src_db
             .save_settings(&json!({"steamGridDbApiKey": "secret_user_key_should_not_export"}))
             .unwrap();
@@ -1228,7 +1228,7 @@ mod tests {
         assert_eq!(exp["artworkCount"], 1);
         assert_eq!(exp["missingArtwork"], 0);
 
-        let mut dst_db = crate::database::LibraryDatabase::open(&root.join("dst.db")).unwrap();
+        let mut dst_db = crate::database::LibraryDatabase::open(root.join("dst.db")).unwrap();
         let staged = import_backup_checked_staged(&archive, &dst_art, |lib| {
             dst_db.preflight_restore_json(lib)
         })

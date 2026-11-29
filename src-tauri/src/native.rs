@@ -72,8 +72,7 @@ fn filename(file: &Path) -> String {
 
 fn clean_name(value: &str) -> String {
     value
-        .replace('_', " ")
-        .replace('-', " ")
+        .replace(['_', '-'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -169,8 +168,7 @@ pub(crate) fn known_game(value: &str) -> Option<&'static str> {
     CATALOG
         .iter()
         .find(|(title, aliases)| {
-            normalized_name(title) == needle
-                || aliases.iter().any(|alias| *alias == needle.as_str())
+            normalized_name(title) == needle || aliases.contains(&needle.as_str())
         })
         .map(|(title, _)| *title)
 }
@@ -262,8 +260,7 @@ fn without_shipping_suffix(value: &str) -> &str {
         "_shipping",
     ] {
         if lower.ends_with(suffix) {
-            return value[..value.len() - suffix.len()]
-                .trim_end_matches(|c: char| c == '-' || c == '_' || c == ' ');
+            return value[..value.len() - suffix.len()].trim_end_matches(['-', '_', ' ']);
         }
     }
     value
@@ -291,14 +288,13 @@ fn clean_product_folder(value: &str) -> Option<String> {
     ] {
         let lowercase = label.to_ascii_lowercase();
         if lowercase.ends_with(marker) {
-            label = label[..label.len() - marker.len()]
-                .trim_end_matches(|c: char| matches!(c, '-' | '_' | '.' | ' '));
+            label = label[..label.len() - marker.len()].trim_end_matches(['-', '_', '.', ' ']);
             break;
         }
     }
     // Other suffixes that look like download-site domains are not game names.
     // Only remove a trailing hyphen/underscore-delimited domain.
-    if let Some(index) = label.rfind(|c: char| c == '-' || c == '_') {
+    if let Some(index) = label.rfind(['-', '_']) {
         let suffix = &label[index + 1..];
         let lower = suffix.to_ascii_lowercase();
         if [".com", ".net", ".org", ".to"]
@@ -308,7 +304,7 @@ fn clean_product_folder(value: &str) -> Option<String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '.')
         {
-            label = label[..index].trim_end_matches(|c: char| matches!(c, '-' | '_' | '.' | ' '));
+            label = label[..index].trim_end_matches(['-', '_', '.', ' ']);
         }
     }
     // Strip trailing packaging/version tags (e.g. "v0.3.4f8", "Build 12345",
@@ -632,12 +628,14 @@ fn read_windows_product_name(file: &Path) -> Option<String> {
         };
         if offset
             .checked_add(length as usize * 2)
-            .map_or(true, |end| end > bytes.len())
+            .is_none_or(|end| end > bytes.len())
         {
             continue;
         }
         let utf16 = bytes[offset..offset + length as usize * 2]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .take_while(|u| *u != 0)
             .collect::<Vec<_>>();
@@ -1420,8 +1418,7 @@ fn discover_epic() -> (Vec<Value>, Vec<String>) {
                 "executable":executable,"launch_uri":uri,"tags":[]});
             match games.get_mut(id) {
                 Some(existing) => {
-                    if existing.get("executable").map_or(true, Value::is_null)
-                        && executable.is_some()
+                    if existing.get("executable").is_none_or(Value::is_null) && executable.is_some()
                     {
                         *existing = game;
                     }
@@ -1623,7 +1620,7 @@ fn protobuf_varint(bytes: &[u8], offset: &mut usize) -> Result<u64, String> {
     Err("Protobuf varint too long".into())
 }
 
-fn protobuf_fields<'a>(bytes: &'a [u8]) -> Result<Vec<(u32, &'a [u8])>, String> {
+fn protobuf_fields(bytes: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
     let mut fields = Vec::new();
     let mut at = 0;
     let mut count = 0usize;
@@ -1830,7 +1827,7 @@ fn discover_battlenet() -> (Vec<Value>, Vec<String>) {
         let root = std::env::var_os("ProgramData")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-        return discover_battlenet_at(&root.join("Battle.net/Agent/product.db"));
+        discover_battlenet_at(&root.join("Battle.net/Agent/product.db"))
     }
     #[cfg(not(windows))]
     (Vec::new(), Vec::new())
@@ -3266,7 +3263,7 @@ pub fn launch_game_with_profile(game: &Value, profile_id: Option<&str>) -> Resul
     if args.len() > 80
         || args.iter().any(|v| {
             v.as_str()
-                .map_or(true, |s| s.len() > 1024 || s.contains('\0'))
+                .is_none_or(|s| s.len() > 1024 || s.contains('\0'))
         })
     {
         return Err("Launch arguments are invalid.".into());
@@ -4360,7 +4357,7 @@ mod tests {
         assert_eq!(discovered["source_id"], "ExamplePublisher.SampleGame");
         assert_eq!(discovered["name"], "Sample Game");
         assert_eq!(discovered["executable"], json!(exe));
-        let (list, warnings) = discover_xbox_roots(&[root.clone()]);
+        let (list, warnings) = discover_xbox_roots(std::slice::from_ref(&root));
         assert!(warnings
             .iter()
             .any(|message| message.contains("Gaming Services")));
@@ -4593,13 +4590,13 @@ mod tests {
             "the real game still owns a normal session"
         );
         assert!(
-            match_game_processes(&game, &[eac.clone()]).is_empty(),
+            match_game_processes(&game, std::slice::from_ref(&eac)).is_empty(),
             "the anti-cheat wrapper alone must not extend playtime after exit"
         );
         assert!(
             match_game_processes(
                 &json!([{"id": "rocket", "source": "epic", "install_path": install, "executable": eac.to_string_lossy()}]),
-                &[eac.clone()]
+                std::slice::from_ref(&eac)
             ).is_empty(),
             "a storefront manifest's helper executable is not authoritative for activity"
         );
@@ -4682,7 +4679,7 @@ mod tests {
         let launcher = PathBuf::from(format!(r"{store}\GameLauncher.exe"));
         let linked_only = json!([{"id":"linked","name":"Example","source":"manual","executable":launcher.to_string_lossy()}]);
         assert_eq!(
-            match_game_processes(&linked_only, &[launcher.clone()]),
+            match_game_processes(&linked_only, std::slice::from_ref(&launcher)),
             HashSet::from(["linked".to_string()]),
             "explicitly linked local launchers must remain trackable"
         );

@@ -128,7 +128,7 @@ fn legacy_library_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let roaming = PathBuf::from(std::env::var_os("APPDATA")?);
-        return legacy_library_dir_in(&roaming);
+        legacy_library_dir_in(&roaming)
     }
     #[cfg(not(target_os = "windows"))]
     None
@@ -824,11 +824,11 @@ mod automatic_artwork_tests {
     }
 }
 
-fn argument<'a>(args: &'a [Value], index: usize) -> Result<&'a Value, String> {
+fn argument(args: &[Value], index: usize) -> Result<&Value, String> {
     args.get(index)
         .ok_or_else(|| format!("Missing argument {index}"))
 }
-fn str_argument<'a>(args: &'a [Value], index: usize) -> Result<&'a str, String> {
+fn str_argument(args: &[Value], index: usize) -> Result<&str, String> {
     argument(args, index)?
         .as_str()
         .ok_or_else(|| format!("Argument {index} must be a string"))
@@ -915,21 +915,19 @@ mod backup_game_id_acceptance_tests {
 }
 
 fn choose_file(app: &tauri::AppHandle, extensions: &[&str]) -> Result<Option<PathBuf>, String> {
-    Ok(app
-        .dialog()
+    app.dialog()
         .file()
         .add_filter("Files", extensions)
         .blocking_pick_file()
         .map(|selected| selected.into_path().map_err(|e| e.to_string()))
-        .transpose()?)
+        .transpose()
 }
 fn choose_folder(app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
-    Ok(app
-        .dialog()
+    app.dialog()
         .file()
         .blocking_pick_folder()
         .map(|selected| selected.into_path().map_err(|e| e.to_string()))
-        .transpose()?)
+        .transpose()
 }
 fn save_artwork(source: &Path, artwork_dir: &Path) -> Result<String, String> {
     let meta = std::fs::symlink_metadata(source).map_err(|e| e.to_string())?;
@@ -2193,7 +2191,7 @@ mod playtime_persistence_tests {
         let folder =
             std::env::temp_dir().join(format!("orbit-alias-race-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
-        let db = LibraryDatabase::open(&folder.join("library.sqlite")).unwrap();
+        let db = LibraryDatabase::open(folder.join("library.sqlite")).unwrap();
         let state = OrbitState::new(db, folder.clone(), folder.join("artwork"));
         let watchlist = json!([
             {"id":"store","name":"Example","source":"steam","install_path":r"D:\SteamLibrary\steamapps\common\Example"},
@@ -2474,7 +2472,7 @@ pub fn run() {
             let artwork_dir = data_dir.join("artwork");
             std::fs::create_dir_all(&artwork_dir)?;
             *scheme_dir.lock().unwrap() = Some(artwork_dir.clone());
-            let mut db = LibraryDatabase::open(&data_dir.join("library.sqlite"))
+            let mut db = LibraryDatabase::open(data_dir.join("library.sqlite"))
                 .map_err(std::io::Error::other)?;
             db.recover_interrupted_sessions()
                 .map_err(std::io::Error::other)?;

@@ -3303,7 +3303,7 @@ impl LibraryDatabase {
         let games = self.list("name")?;
         if games
             .as_array()
-            .map_or(true, |rows| rows.len() > BACKUP_MAX_GAMES)
+            .is_none_or(|rows| rows.len() > BACKUP_MAX_GAMES)
         {
             return Err("Cannot export more than 100000 games in an Orbit backup.".into());
         }
@@ -3886,7 +3886,7 @@ mod tests {
                 .contains("launcher link is already"));
             assert_eq!(db.get(other_id).unwrap()["launch_uri"], "orbit://other");
             assert!(db.update(&id, &json!({"source":"unknown"})).is_err());
-            assert_eq!(db.remove(&id).unwrap(), true);
+            assert!(db.remove(&id).unwrap());
             assert_eq!(db.count().unwrap(), 1);
         });
     }
@@ -4836,7 +4836,9 @@ mod tests {
                 .unwrap();
             assert_eq!(updated["name"], "Co-op Night");
 
-            let cols = db.set_game_collections(&id1, &[col_id.clone()]).unwrap();
+            let cols = db
+                .set_game_collections(&id1, std::slice::from_ref(&col_id))
+                .unwrap();
             assert_eq!(cols.as_array().unwrap().len(), 1);
             assert_eq!(cols[0]["game_ids"], json!([id1]));
 
@@ -4863,7 +4865,7 @@ mod tests {
 
             // Bulk tag removal and collection removal work cleanly.
             db.bulk_update_games(
-                &[id2.clone()],
+                std::slice::from_ref(&id2),
                 &json!({"remove_tags": ["indie"], "remove_collection_id": col_id, "hidden": false}),
             )
             .unwrap();

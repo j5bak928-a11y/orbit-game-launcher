@@ -8,9 +8,16 @@
  never runs or installs Orbit and never opens real application profiles.
  A GNU-LLVM build needs WebView2Loader.dll and libunwind.dll next to its EXE:
  Tauri does not automatically include those runtime DLLs in NSIS/MSI.
+
+ Before building, it runs the same checks as the GitHub release workflow
+ (JS syntax check, JS tests, cargo fmt, Rust tests) and refuses to build
+ unless HEAD is exactly the v<version> tag with no uncommitted tracked
+ changes. Pass -AllowUntaggedBuild for a development build from any commit.
+ After building, finalize-local-distribution.ps1 leaves local-distribution
+ holding only this release's assets plus SHA256SUMS.txt.
 #>
 [CmdletBinding()]
-param([switch]$SkipRustTests)
+param([switch]$SkipRustTests, [switch]$AllowUntaggedBuild)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -44,6 +51,20 @@ foreach ($key in @('RUSTUP_TOOLCHAIN', 'CARGO_BUILD_JOBS', 'CC', 'CXX', 'RUSTFLA
     $before[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 
+function Get-TreeProblems {
+    # Tracked edits, plus untracked files that the frontend staging or the Rust
+    # build would pick up (gitignored output such as target/ is excluded).
+    $changed = @(& git.exe status --porcelain --untracked-files=no)
+    $untracked = @(& git.exe ls-files --others --exclude-standard -- src src-tauri scripts package.json)
+    if ($LASTEXITCODE -ne 0) { throw 'git is required to check the release tree.' }
+    @($changed) + @($untracked | ForEach-Object { "?? $_" }) | Where-Object { $_ }
+}
+
+function Invoke-Checked([string]$label, [scriptblock]$command) {
+    & $command
+    if ($LASTEXITCODE -ne 0) { throw "$label failed; refusing to bundle." }
+}
+
 function Get-Sha256([string]$path) {
     $digest = [Security.Cryptography.SHA256]::Create()
     $inputFile = [IO.File]::OpenRead($path)
@@ -73,14 +94,41 @@ try {
     $hasUpdaterKey = (-not [string]::IsNullOrWhiteSpace($signingKey)) -or
         ((-not [string]::IsNullOrWhiteSpace($updaterKeyPath)) -and (Test-Path -LiteralPath $updaterKeyPath))
 
-    & npm.cmd run tauri:stage
-    if ($LASTEXITCODE -ne 0) { throw 'Tauri frontend staging failed.' }
+    $releaseTag = "v$version"
+    if ($AllowUntaggedBuild) {
+        Write-Warning "Development build: skipping the $releaseTag tag and clean-tree checks. Do not publish these files."
+    } else {
+        $problems = @(Get-TreeProblems)
+        if ($problems.Count -gt 0) {
+            throw "Release builds need a clean tree. Commit or stash these first (or pass -AllowUntaggedBuild):`n$($problems -join "`n")"
+        }
+        $head = (& git.exe rev-parse HEAD).Trim()
+        $tagged = & git.exe rev-parse -q --verify "refs/tags/$releaseTag^{commit}"
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagged)) {
+            throw "Tag $releaseTag does not exist. Create it on the release commit first (or pass -AllowUntaggedBuild)."
+        }
+        if ($tagged.Trim() -ne $head) {
+            throw "HEAD ($head) is not the $releaseTag commit ($($tagged.Trim())). Check out the tag first (or pass -AllowUntaggedBuild)."
+        }
+    }
+
+    # Same gates as .github/workflows/release.yml, before any slow compile.
+    Invoke-Checked 'JavaScript syntax check' { & npm.cmd run check }
+    Invoke-Checked 'JavaScript tests' { & npm.cmd test }
+    Invoke-Checked 'Tauri frontend staging' { & npm.cmd run tauri:stage }
+    # Formatting is target-independent, and the GNU-LLVM toolchain usually has
+    # no rustfmt component, so check with the caller's default toolchain (as CI does).
+    $env:RUSTUP_TOOLCHAIN = $before['RUSTUP_TOOLCHAIN']
+    try {
+        Invoke-Checked 'Rust formatting check (run cargo fmt, or add the rustfmt component)' {
+            & cargo.exe fmt --manifest-path (Join-Path $root 'src-tauri/Cargo.toml') -- --check
+        }
+    } finally { $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnullvm' }
 
     if (-not $SkipRustTests) {
         Push-Location (Join-Path $root 'src-tauri')
         try {
-            & cargo.exe test --locked --lib
-            if ($LASTEXITCODE -ne 0) { throw 'Native Rust tests failed; refusing to bundle.' }
+            Invoke-Checked 'Native Rust tests' { & cargo.exe test --locked --lib }
         } finally { Pop-Location }
     }
 
@@ -204,6 +252,15 @@ try {
     }
     $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dist 'manifest.json') -Encoding UTF8
     $manifest | Format-Table -AutoSize | Out-String | Write-Output
+
+    & (Join-Path $PSScriptRoot 'finalize-local-distribution.ps1') -Distribution $dist -Version $version -Msi $msi -Signed:$hasUpdaterKey
+
+    if (-not $AllowUntaggedBuild) {
+        $changedByChecks = @(Get-TreeProblems)
+        if ($changedByChecks.Count -gt 0) {
+            Write-Warning "The checks changed tracked files; restore them before committing (git restore <file>):`n$($changedByChecks -join "`n")"
+        }
+    }
     if ($hasUpdaterKey) {
         Write-Output "PASS: local Tauri Rust $version with signed updater artifacts ($distSetup, $distSig, latest.json); both installers contain the runtime DLLs."
     } else {

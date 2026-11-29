@@ -180,5 +180,5 @@ Version 0.2.7 combined the substantial work since 0.2.6, grouped here by user-vi
 - Kept unsigned Windows build options, local verification and the Electron fallback available. Unsigned automatic update installation remains disabled. Browser fixtures and build output do not replace physical controller, storefront, installer, migration or live tracking acceptance. ([#35](https://github.com/j5bak928-a11y/orbit-game-launcher/pull/35), [#37](https://github.com/j5bak928-a11y/orbit-game-launcher/pull/37))
 - Added repository dependency/source/secret scanning and kept build workflows manually triggered during hosted-build limitations. The local Rust build path verifies required Windows runtime DLLs; published installer trust and real hardware acceptance remain separate requirements. ([#23](https://github.com/j5bak928-a11y/orbit-game-launcher/pull/23), [#35](https://github.com/j5bak928-a11y/orbit-game-launcher/pull/35))
 
-For technical backup details, see [Rust 0.2.7 reliability](docs/RUST-0.2.7-RELIABILITY.md), [Tauri migration](docs/TAURI-MIGRATION.md), and [controller verification](docs/VERIFICATION-controller-mode.md).
+For technical backup details, see [Tauri migration](docs/TAURI-MIGRATION.md) and [controller verification](docs/VERIFICATION-controller-mode.md).
 

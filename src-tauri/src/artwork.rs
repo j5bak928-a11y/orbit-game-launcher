@@ -996,12 +996,10 @@ fn image_ext(bytes: &[u8]) -> Option<&'static str> {
     if jpeg_dimensions(bytes).is_some_and(|(w, h)| w <= 4096 && h <= 4096) {
         return Some("jpg");
     }
-    if bytes.len() >= 24 && bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
-        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-        if (1..=4096).contains(&w) && (1..=4096).contains(&h) {
-            return Some("png");
-        }
+    if png_dimensions(bytes)
+        .is_some_and(|(w, h)| (1..=4096).contains(&w) && (1..=4096).contains(&h))
+    {
+        return Some("png");
     }
     if webp_dimensions(bytes).is_some() {
         return Some("webp");
@@ -1009,17 +1007,26 @@ fn image_ext(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((w, h))
+}
+
+/// Dimensions of an image that `image_ext` accepts; `None` for anything else.
+fn accepted_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    match image_ext(bytes)? {
+        "jpg" => jpeg_dimensions(bytes),
+        "png" => png_dimensions(bytes),
+        _ => webp_dimensions(bytes),
+    }
+}
+
 fn portrait_image(bytes: &[u8]) -> bool {
-    let dimensions = match image_ext(bytes) {
-        Some("jpg") => jpeg_dimensions(bytes),
-        Some("png") => Some((
-            u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
-            u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
-        )),
-        Some("webp") => webp_dimensions(bytes),
-        _ => None,
-    };
-    dimensions.is_some_and(|(w, h)| {
+    accepted_image_dimensions(bytes).is_some_and(|(w, h)| {
         (80..=4096).contains(&w)
             && (120..=4096).contains(&h)
             && (0.5..=0.85).contains(&(w as f64 / h as f64))
@@ -1027,16 +1034,7 @@ fn portrait_image(bytes: &[u8]) -> bool {
 }
 
 fn landscape_banner(bytes: &[u8]) -> bool {
-    let dimensions = match image_ext(bytes) {
-        Some("jpg") => jpeg_dimensions(bytes),
-        Some("png") => Some((
-            u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
-            u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
-        )),
-        Some("webp") => webp_dimensions(bytes),
-        _ => None,
-    };
-    dimensions.is_some_and(|(w, h)| {
+    accepted_image_dimensions(bytes).is_some_and(|(w, h)| {
         (320..=4096).contains(&w)
             && (120..=4096).contains(&h)
             && (1.25..=4.5).contains(&(w as f64 / h as f64))
@@ -2845,7 +2843,7 @@ mod tests {
             "cover":original_cover,"icon":""});
         // Existing user art must remain untouched; icon-only repair must work
         // with online artwork disabled and a preserved cover.
-        let result = repair_artwork(&[game.clone()], &cache).unwrap();
+        let result = repair_artwork(std::slice::from_ref(&game), &cache).unwrap();
         assert_eq!(result["found"], 0);
         assert_eq!(result["icons"], 1);
         assert_eq!(result["updates"][0]["id"], "xbox-1");
@@ -2878,7 +2876,7 @@ mod tests {
                 </Game>"#,
         )
         .unwrap();
-        let override_result = repair_artwork(&[game.clone()], &cache).unwrap();
+        let override_result = repair_artwork(std::slice::from_ref(&game), &cache).unwrap();
         assert_eq!(override_result["icons"], 1);
         let override_token = override_result["updates"][0]["icon"].as_str().unwrap();
         assert_ne!(override_token, token);
@@ -3009,9 +3007,13 @@ mod tests {
             "cover":chosen,"icon":"already-selected-icon"});
         // An enabled online setting must not cause any permission checks or
         // network activity for a game with an existing valid cover and icon.
-        let auto = repair_artwork_auto_guarded(&[game.clone()], &artwork, true, false, &|| {
-            panic!("A complete game must never request online permission")
-        })
+        let auto = repair_artwork_auto_guarded(
+            std::slice::from_ref(&game),
+            &artwork,
+            true,
+            false,
+            &|| panic!("A complete game must never request online permission"),
+        )
         .unwrap();
         assert_eq!(auto["attempted"], 0);
         assert_eq!(auto["updates"], json!([]));
@@ -3449,6 +3451,27 @@ mod tests {
         assert!(landscape_banner(&jpeg(920, 430)));
         assert!(!landscape_banner(&jpeg(600, 900)));
         assert!(!landscape_banner(&jpeg(200, 100)));
+    }
+
+    #[test]
+    fn png_size_checks_accept_valid_headers_and_reject_truncated_or_oversized_ones() {
+        let png = |w: u32, h: u32| {
+            let mut bytes = vec![
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+            ];
+            bytes.extend_from_slice(&w.to_be_bytes());
+            bytes.extend_from_slice(&h.to_be_bytes());
+            bytes
+        };
+        assert_eq!(image_ext(&png(600, 900)), Some("png"));
+        assert!(portrait_image(&png(600, 900)));
+        assert!(landscape_banner(&png(1920, 620)));
+        assert!(!portrait_image(&png(1920, 620)));
+        let truncated = &png(600, 900)[..20];
+        assert_eq!(image_ext(truncated), None);
+        assert!(!portrait_image(truncated) && !landscape_banner(truncated));
+        assert_eq!(image_ext(&png(0, 900)), None);
+        assert_eq!(image_ext(&png(5000, 900)), None);
     }
 
     #[test]

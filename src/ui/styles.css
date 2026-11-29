@@ -492,6 +492,16 @@ body[data-theme=light]{
 .home-page .cinematic-continue-card:hover,.home-page .cinematic-continue-card:focus-visible{box-shadow:0 13px 27px #0003;transform:translateY(-3px)}
 .home-page .continue-card:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .home-page .continue-play{width:35px;height:35px;border-radius:10px;background:rgba(var(--accent-rgb),.17);border-color:rgba(var(--accent-rgb),.32);color:var(--text)}
+/* The hero label only appears while the featured game is running. */
+.home-page .hero-caption.hero-live{color:#6ee7b7}
+/* Continue cards: the game's banner art as a faded backdrop behind the copy.
+   It sits under the card content (isolation + z-index:-1), fades out toward the
+   cover thumbnail on the left, and is not clipped so inner focus rings stay visible. */
+.home-page .continue-card.has-backdrop{position:relative;isolation:isolate;--backdrop-rest:.24;--backdrop-active:.36}
+body[data-theme=light] .home-page .continue-card.has-backdrop{--backdrop-rest:.16;--backdrop-active:.24}
+.home-page .continue-backdrop{position:absolute;inset:0;z-index:-1;width:100%;height:100%;border-radius:inherit;object-fit:cover;object-position:center 35%;opacity:var(--backdrop-rest);pointer-events:none;-webkit-mask-image:linear-gradient(90deg,transparent 12%,#000 70%);mask-image:linear-gradient(90deg,transparent 12%,#000 70%);transition:opacity .22s ease}
+@media (prefers-reduced-motion:reduce){.home-page .continue-backdrop{transition:none}}
+.home-page .continue-card.has-backdrop:hover .continue-backdrop,.home-page .continue-card.has-backdrop:focus-within .continue-backdrop{opacity:var(--backdrop-active)}
 .game-card .cinematic-card-cover{isolation:isolate}
 .games-grid .game-card .cover:before{
   content:'';position:absolute;inset:0;z-index:3;pointer-events:none;opacity:0;

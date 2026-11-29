@@ -222,6 +222,35 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    if(visible!==expected)reviewFailures.push(`910px continuation with ${playedCount} played games: expected ${expected} visible, got ${visible}`);
    await fixture.close();
   }
+  // Overview recency: relative dates on one hero meta line, a live label only while
+  // the featured game runs, and banner art behind continue cards that have it.
+  {
+   const fixture=await fixturePage(4);
+   await fixture.evaluate(()=>{
+    const daysAgo=n=>{const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()-n);return d.toISOString();};
+    window.fixture.patch(window.fixture.id(1),{last_played_at:daysAgo(0)});
+    window.fixture.patch(window.fixture.id(2),{last_played_at:daysAgo(1),banner:'33333333-3333-4333-8333-333333333333.png'});
+    window.fixture.patch(window.fixture.id(3),{last_played_at:daysAgo(3)});
+    window.fixture.patch(window.fixture.id(4),{last_played_at:'2019-03-05T12:00:00.000Z'});
+   });
+   await settle(fixture);
+   const hero=fixture.locator('.home-page .hero');
+   assert.equal((await hero.locator('.hero-metadata .hero-last-played').textContent()).trim(),'Today','hero shows a relative date on the meta line');
+   assert.match(await hero.locator('.hero-last-played').getAttribute('title'),/20\d\d/,'the exact date stays available on hover');
+   assert.equal(await hero.locator('.hero-caption').count(),0,'no hero label while the featured game is not running');
+   assert.doesNotMatch(await hero.textContent(),/Last played|IN YOUR COLLECTION/i,'the separate last-played line and collection label are gone');
+   const cards=fixture.locator('.home-page .continue-card');
+   const meta=await cards.locator('.continue-copy span').allTextContents();
+   assert.ok(meta.some(text=>text.endsWith('Yesterday')),`a card says Yesterday: ${meta.join(' | ')}`);
+   assert.ok(meta.some(text=>text.endsWith('3 days ago')),`a card says 3 days ago: ${meta.join(' | ')}`);
+   assert.ok(meta.some(text=>text.endsWith('2019')),`older dates keep their year: ${meta.join(' | ')}`);
+   assert.equal(await cards.locator('.continue-backdrop').count(),1,'only the game with banner art gets a backdrop');
+   assert.equal(await fixture.locator('.continue-card.has-backdrop .continue-backdrop[aria-hidden=true][alt=""]').count(),1,'the backdrop is decorative');
+   await fixture.evaluate(()=>window.fixture.setRunning([window.fixture.id(1)]));
+   await settle(fixture);
+   assert.equal(await hero.locator('.hero-caption.hero-live').count(),1,'the hero shows Playing now while the featured game runs');
+   await fixture.close();
+  }
   {
    const fixture=await fixturePage(0),shuffle=fixture.locator('.home-page [data-action=shuffle]');
    assert.equal(await shuffle.count(),0,'an empty library hides the Choose for me suggestion action');

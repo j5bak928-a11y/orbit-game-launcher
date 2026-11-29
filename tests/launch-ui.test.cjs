@@ -45,3 +45,44 @@ test('an undetected storefront launch reports a timeout and can retry',async()=>
  const retry=f.launch();assert.equal(f.calls(),2);
  f.reject(Error('Cancelled'));await retry;
 });
+
+function editorHelpers(){
+ const source=fs.readFileSync(path.join(__dirname,'../src/ui/app.js'),'utf8');
+ const code=source.slice(source.indexOf('function formatLaunchArgsInput('),source.indexOf('function launchProfileRow('));
+ const context=vm.createContext({});
+ vm.runInContext(code,context);
+ return context;
+}
+test('launch arguments survive an editor round trip, including empty and bracketed values',()=>{
+ const {formatLaunchArgsInput:format,parseLaunchArgsInput:parse}=editorHelpers();
+ for(const args of [['--name',''],['[x]','-y'],['[1]'],['C:\\Program Files\\'],["it's"],['-k','v w']]){
+  assert.deepEqual([...parse(format(args))],args);
+ }
+ assert.deepEqual([...parse('[x] -y')],['[x]','-y'],'plain text that is not JSON falls back to word splitting');
+ assert.deepEqual([...parse('["a b","c"]')],['a b','c'],'JSON arrays are still accepted');
+ assert.throws(()=>parse('[1,2]'),'JSON that is not an array of strings is rejected');
+});
+
+function correctionFixture(recordedSeconds){
+ const source=fs.readFileSync(path.join(__dirname,'../src/ui/app.js'),'utf8');
+ const code=source.slice(source.indexOf('function sessionLimit('),source.indexOf('function sessionHistoryDialog('))+
+  source.slice(source.indexOf('async function saveSessionCorrection('),source.indexOf('const IMPORT_PAGE_SIZE'));
+ const sent=[];
+ const row={id:'s1',started_at:'2026-11-01T10:00:00Z',finished_at:'2026-11-01T12:00:00Z',seconds:recordedSeconds};
+ const state={route:'library',modal:{type:'sessions',id:'g1',editId:'s1',result:{rows:[row]}}};
+ const context=vm.createContext({state,toast:()=>{},t:v=>v,statisticsTime:v=>String(v),renderModal:()=>{},loadStatistics:()=>{},
+  window:{orbit:{correctSession:async(...args)=>{sent.push(args[2]);}}}});
+ vm.runInContext(code,context);
+ const save=(hours,minutes)=>context.saveSessionCorrection({querySelector:()=>({disabled:false}),elements:{hours:{valueAsNumber:hours},minutes:{valueAsNumber:minutes}}});
+ return {save,sent,state};
+}
+test('saving an unchanged session correction keeps the recorded seconds',async()=>{
+ const f=correctionFixture(3725);
+ await f.save(1,2);
+ assert.deepEqual(f.sent,[3725]);
+});
+test('a changed session correction still saves whole minutes',async()=>{
+ const f=correctionFixture(3725);
+ await f.save(1,30);
+ assert.deepEqual(f.sent,[5400]);
+});

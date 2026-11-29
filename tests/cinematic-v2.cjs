@@ -129,6 +129,18 @@ test('cinematic hero and recorded-session statistics stay truthful, bounded and 
  assert.match(await page.locator('#statistics-tooltip').textContent(),/13h 53m/);
  await page.locator('.statistics-recent-row').first().hover();
  assert.match(await page.locator('#statistics-tooltip').textContent(),/Longest session/);
+ assert.equal(await page.locator('.statistics-recent-row').first().getAttribute('aria-describedby'),'statistics-tooltip','the active target references the tooltip');
+ // Keyboard path: park the pointer outside the statistics content so hover cannot compete with focus.
+ await page.mouse.move(5,5);
+ await page.waitForFunction(()=>document.getElementById('statistics-tooltip')?.hidden===true);
+ assert.equal(await page.locator('.statistics-recent-row').first().getAttribute('aria-describedby'),null,'hiding the tooltip removes the reference');
+ await page.locator('.statistics-breakdowns-grid .breakdown-row').first().scrollIntoViewIfNeeded();
+ await page.locator('.statistics-breakdowns-grid .breakdown-row').first().focus();
+ await page.locator('#statistics-tooltip:not([hidden])').waitFor();
+ assert.equal(await page.locator('.statistics-breakdowns-grid .breakdown-row').first().getAttribute('aria-describedby'),'statistics-tooltip','keyboard focus links the tooltip for screen readers');
+ await page.keyboard.press('Escape');
+ assert.equal(await page.evaluate(()=>document.getElementById('statistics-tooltip').hidden),true,'Escape dismisses the tooltip');
+ assert.equal(await page.locator('.statistics-breakdowns-grid .breakdown-row').first().getAttribute('aria-describedby'),null);
  await page.locator('.statistics-panel-title').first().hover();
  await page.waitForFunction(()=>document.getElementById('statistics-tooltip')?.hidden===true);
  assert.equal(await page.locator('.statistics-highlights .statistics-highlight-card').count(),2,'streak and average session cards render');

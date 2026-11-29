@@ -431,7 +431,7 @@ function hideStatisticsTooltip(){
  statisticsScrollAnchor=null;
  const tip=el('statistics-tooltip');
  if(tip){tip.hidden=true;tip.innerHTML='';}
- for(const node of document.querySelectorAll('#statistics-content .is-stat-active'))node.classList.remove('is-stat-active');
+ for(const node of document.querySelectorAll('#statistics-content .is-stat-active')){node.classList.remove('is-stat-active');node.removeAttribute('aria-describedby');}
 }
 function renderDayTooltipBody(day,kickerText=''){
  if(!day)return '';
@@ -585,10 +585,11 @@ function showStatisticsTooltip(target,point=null){
  const html=buildStatisticsTooltipHtml(target);
  if(!html){hideStatisticsTooltip();return;}
  if(statisticsHoverTarget!==target){
-  for(const node of document.querySelectorAll('#statistics-content .is-stat-active'))node.classList.remove('is-stat-active');
+  for(const node of document.querySelectorAll('#statistics-content .is-stat-active')){node.classList.remove('is-stat-active');node.removeAttribute('aria-describedby');}
   statisticsHoverTarget=target;
   statisticsScrollAnchor=captureStatisticsAnchor(target);
   target.classList.add('is-stat-active');
+  target.setAttribute('aria-describedby','statistics-tooltip');
   const tip=ensureStatisticsTooltip();
   tip.innerHTML=html;
   tip.hidden=false;
@@ -1239,8 +1240,8 @@ function requestCloseModal(){
  closeModal();
 }
 function dialogFrame(title,description,body,footer='',wide=false){return `<div class="dialog-scrim" data-action="scrim"><section class="dialog ${wide?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><div class="dialog-header"><div><h2 id="dialog-title">${esc(title)}</h2><p>${esc(description)}</p></div><button class="ghost-btn" data-action="close-modal" aria-label="${tr('Close dialog')}">${ic('close',21)}</button></div>${body}${footer}</section></div>`}
-function formatLaunchArgsInput(args){if(!Array.isArray(args)||!args.length)return '';return args.map(arg=>/[\s"']/.test(arg)?`"${String(arg).replace(/\\/g,'\\\\').replace(/"/g,'\\"')}"`:String(arg)).join(' ');}
-function parseLaunchArgsInput(raw){const text=String(raw||'').trim();if(!text)return [];if(text.startsWith('[')){const parsed=JSON.parse(text);if(!Array.isArray(parsed)||parsed.some(item=>typeof item!=='string'))throw Error();return parsed;}const tokens=[];let current='',quote=null,hasToken=false;for(let index=0;index<text.length;index++){const ch=text[index];if(ch==='\\'&&quote==='"'&&index+1<text.length&&(text[index+1]==='"'||text[index+1]==='\\')){current+=text[++index];hasToken=true;continue;}if(quote){if(ch===quote)quote=null;else current+=ch;continue;}if(ch==='"'||ch==="'"){quote=ch;hasToken=true;continue;}if(/\s/.test(ch)){if(hasToken){tokens.push(current);current='';hasToken=false;}continue;}current+=ch;hasToken=true;}if(quote)throw Error();if(hasToken)tokens.push(current);return tokens;}
+function formatLaunchArgsInput(args){if(!Array.isArray(args)||!args.length)return '';return args.map(arg=>/^$|^\[|[\s"']/.test(arg)?`"${String(arg).replace(/\\/g,'\\\\').replace(/"/g,'\\"')}"`:String(arg)).join(' ');}
+function parseLaunchArgsInput(raw){const text=String(raw||'').trim();if(!text)return [];if(text.startsWith('[')){let parsed;try{parsed=JSON.parse(text);}catch{parsed=null;}if(parsed!==null){if(!Array.isArray(parsed)||parsed.some(item=>typeof item!=='string'))throw Error();return parsed;}}const tokens=[];let current='',quote=null,hasToken=false;for(let index=0;index<text.length;index++){const ch=text[index];if(ch==='\\'&&quote==='"'&&index+1<text.length&&(text[index+1]==='"'||text[index+1]==='\\')){current+=text[++index];hasToken=true;continue;}if(quote){if(ch===quote)quote=null;else current+=ch;continue;}if(ch==='"'||ch==="'"){quote=ch;hasToken=true;continue;}if(/\s/.test(ch)){if(hasToken){tokens.push(current);current='';hasToken=false;}continue;}current+=ch;hasToken=true;}if(quote)throw Error();if(hasToken)tokens.push(current);return tokens;}
 function launchProfileRow(profile={},index=0){
  const uid=esc(profile.id||'');
  const args=formatLaunchArgsInput(profile.launch_args);
@@ -1440,7 +1441,9 @@ async function saveSessionCorrection(form){
   toast(t('Enter up to {duration}. The original start and end times are kept.',{duration:statisticsTime(maxSeconds)}),true);
   return;
  }
- const seconds=hours*3600+minutes*60;
+ // The form shows whole minutes; keep the recorded seconds when they are unchanged.
+ const unchanged=editing&&hours===Math.floor(editing.seconds/3600)&&minutes===Math.floor((editing.seconds%3600)/60);
+ const seconds=unchanged?editing.seconds:hours*3600+minutes*60;
  if(seconds>maxSeconds){
   toast(t('Duration cannot exceed {duration}.',{duration:statisticsTime(maxSeconds)}),true);
   return;
@@ -2375,6 +2378,7 @@ document.addEventListener('keydown',event=>{
  if(event.key==='F11'&&!event.ctrlKey&&!event.metaKey&&!event.altKey){event.preventDefault();if(!event.repeat&&!state.modal)Promise.resolve().then(toggleControllerMode).catch(error=>toast(error.message,true));return;}
  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();el('global-search')?.focus();el('global-search')?.select()}
  if(event.key==='Escape'){
+  if(statisticsHoverTarget){event.preventDefault();hideStatisticsTooltip();return;}
   const openMore=document.querySelector('.showcase-more-menu[open],.statistics-export-menu[open]');
   if(openMore){event.preventDefault();openMore.open=false;openMore.querySelector('summary')?.focus();return;}
   const openFilters=el('filters-popover');

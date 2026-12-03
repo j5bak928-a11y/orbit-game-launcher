@@ -1,12 +1,23 @@
 name: Build and publish signed Windows release
 
+# Builds exactly like a local release: the same GNU-LLVM toolchain and the same
+# scripts/windows/build-tauri-local-unsigned.ps1, which runs the JS/Rust checks,
+# refuses anything but the clean tagged commit and bundles the runtime DLLs.
+# Signing happens afterwards in its own step via sign-local-distribution.ps1,
+# which writes latest.json and SHA256SUMS.txt (finalize-local-distribution.ps1).
+
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.3.7)'
+        description: 'Release tag to build (e.g. v0.6.4)'
         required: true
         type: string
+      dry_run:
+        description: 'Build and attach the files to this run only; publish nothing'
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -18,6 +29,12 @@ concurrency:
   group: orbit-release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  # Pin the toolchain local releases use (LLVM-MinGW UCRT, clang 23.1.4).
+  # Hash from the winget-pkgs manifest MartinStorsjo.LLVM-MinGW.UCRT 23.1.4-20261020.
+  LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-x86_64.zip
+  LLVM_MINGW_SHA256: FD5462B7F5D93B2FF981FCD3F9C7E427E47F3203C64EA91C27BCC444EEBD74CD
+
 jobs:
   release-windows:
     # Tag pushes run automatically once ENABLE_GITHUB_RELEASE_WORKFLOW=true is set
@@ -25,7 +42,7 @@ jobs:
     # Manual workflow_dispatch always runs for the specified tag.
     if: github.event_name == 'workflow_dispatch' || vars.ENABLE_GITHUB_RELEASE_WORKFLOW == 'true'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - name: Resolve release ref
         id: ref
@@ -33,27 +50,49 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
           if ($tag -notmatch '^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
             throw "Invalid release tag format: $tag"
           }
+          $dryRun = if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_DRY_RUN -eq 'true') { 'true' } else { 'false' }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$($tag.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+          "dry_run=$dryRun" >> $env:GITHUB_OUTPUT
 
+      # A real release builds the tag. A dry run builds this workflow's own commit,
+      # so changes to the release tooling can be tested before they are tagged.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.ref.outputs.tag }}
+          ref: ${{ steps.ref.outputs.dry_run == 'true' && github.sha || steps.ref.outputs.tag }}
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - name: Install Rust (GNU-LLVM release toolchain plus default rustfmt)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal
+          rustup component add rustfmt
+          rustup run stable-x86_64-pc-windows-gnullvm rustc --version
+
+      - name: Install pinned LLVM-MinGW
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
+          Invoke-WebRequest -Uri $env:LLVM_MINGW_URL -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+          if ($actual -ne $env:LLVM_MINGW_SHA256) {
+            throw "LLVM-MinGW checksum mismatch: expected $env:LLVM_MINGW_SHA256, got $actual"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP -Force
+          $bin = Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261020-ucrt-x86_64\bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $bin 'libunwind.dll'))) { throw "libunwind.dll missing in $bin" }
+          $bin >> $env:GITHUB_PATH
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -64,106 +103,83 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Verify version matches tag
+        id: version
         shell: pwsh
         env:
+          DRY_RUN: ${{ steps.ref.outputs.dry_run }}
           RELEASE_VERSION: ${{ steps.ref.outputs.version }}
         run: |
-          $expected = $env:RELEASE_VERSION
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($pkg -ne $expected -or $tauri -ne $expected) {
-            throw "Version mismatch: tag=$expected package.json=$pkg tauri.conf.json=$tauri"
+          if ($pkg -ne $tauri) { throw "Version mismatch: package.json=$pkg tauri.conf.json=$tauri" }
+          if ($env:DRY_RUN -ne 'true' -and $pkg -ne $env:RELEASE_VERSION) {
+            throw "Version mismatch: tag=$env:RELEASE_VERSION package.json=$pkg tauri.conf.json=$tauri"
           }
+          "version=$pkg" >> $env:GITHUB_OUTPUT
 
-      - name: Run JS and Rust checks
+      # No signing secret here: tests, npm packages and Rust build scripts run in
+      # this step and must never see the key.
+      - name: Build and check (same script as local releases, unsigned)
+        shell: pwsh
+        env:
+          DRY_RUN: ${{ steps.ref.outputs.dry_run }}
         run: |
-          npm run check
-          npm test
-          npm run tauri:stage
-          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+          if ($env:DRY_RUN -eq 'true') {
+            & ./scripts/windows/build-tauri-local-unsigned.ps1 -AllowUntaggedBuild
+          } else {
+            & ./scripts/windows/build-tauri-local-unsigned.ps1
+          }
+          if (-not $?) { throw 'Release build failed.' }
 
-      - name: Build Windows installers with stripped paths
+      # Only this step holds the key, and it runs only the signer.
+      - name: Sign updater files and write latest.json
         shell: pwsh
         env:
-          RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/orbit --remap-path-prefix=${{ runner.temp }}=/temp
-        run: npm run tauri:build -- --bundles nsis,msi --no-sign --ci
-
-      - name: Package, sign updater artifacts, and generate checksums
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ steps.ref.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.ref.outputs.version }}
-          GITHUB_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ steps.ref.outputs.dry_run }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            if ($env:DRY_RUN -eq 'true') { Write-Output 'Dry run without a signing secret: leaving the build unsigned.'; exit 0 }
             throw 'Missing TAURI_SIGNING_PRIVATE_KEY repository secret required to sign updater artifacts.'
           }
           $version = $env:RELEASE_VERSION
-          $tag = $env:RELEASE_TAG
-          $repo = $env:GITHUB_REPO
-          $release = 'src-tauri/target/release'
-          $dist = Join-Path $release 'release-assets'
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $release = 'src-tauri/target/x86_64-pc-windows-gnullvm/release'
+          & ./scripts/windows/sign-local-distribution.ps1 -Distribution "$release/local-distribution" -Version $version `
+            -Nsis "$release/bundle/nsis/Orbit Launcher_${version}_x64-setup.exe" -Msi "$release/bundle/msi/Orbit Launcher_${version}_x64_en-US.msi"
+          if (-not $?) { throw 'Signing failed.' }
 
-          $nsis = Join-Path $release "bundle/nsis/Orbit Launcher_${version}_x64-setup.exe"
-          $msi = Join-Path $release "bundle/msi/Orbit Launcher_${version}_x64_en-US.msi"
-          $exe = Join-Path $release 'orbit-launcher.exe'
+      - name: Collect release files
+        id: assets
+        shell: pwsh
+        run: |
+          $dist = 'src-tauri/target/x86_64-pc-windows-gnullvm/release/local-distribution'
+          $sums = Join-Path $dist 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $sums)) { throw "Missing $sums" }
+          $names = @(Get-Content -LiteralPath $sums | ForEach-Object { ($_ -split '  ', 2)[1] }) + 'SHA256SUMS.txt'
+          $paths = foreach ($name in $names) { (Resolve-Path -LiteralPath (Join-Path $dist $name)).Path }
+          $paths | ForEach-Object { Write-Output "  $_" }
+          "list<<EOF`n$($paths -join "`n")`nEOF" >> $env:GITHUB_OUTPUT
 
-          & npx.cmd tauri signer sign --app-version $version $nsis
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$nsis.sig")) {
-            throw 'Failed to sign NSIS setup installer.'
-          }
-
-          $distSetup = Join-Path $dist "Orbit-Launcher-Setup-$version.exe"
-          $distSig = Join-Path $dist "Orbit-Launcher-Setup-$version.exe.sig"
-          $distMsi = Join-Path $dist "Orbit-Launcher-$version.msi"
-          $distZip = Join-Path $dist "Orbit-Launcher-Portable-$version.zip"
-
-          Copy-Item $nsis $distSetup -Force
-          Copy-Item "$nsis.sig" $distSig -Force
-          Copy-Item $msi $distMsi -Force
-          Compress-Archive -Path $exe -DestinationPath $distZip -CompressionLevel Optimal -Force
-
-          $signature = (Get-Content -LiteralPath $distSig -Raw).Trim()
-          $latestJsonObj = [ordered]@{
-            version = $version
-            notes = "Orbit Launcher $tag"
-            pub_date = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-            platforms = [ordered]@{
-              'windows-x86_64' = [ordered]@{
-                signature = $signature
-                url = "https://github.com/$repo/releases/download/$tag/Orbit-Launcher-Setup-$version.exe"
-              }
-            }
-          }
-          $latestPath = Join-Path $dist 'latest.json'
-          [IO.File]::WriteAllText($latestPath, ($latestJsonObj | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
-
-          $files = @(
-            "Orbit-Launcher-Setup-$version.exe",
-            "Orbit-Launcher-$version.msi",
-            "Orbit-Launcher-Portable-$version.zip",
-            "Orbit-Launcher-Setup-$version.exe.sig",
-            'latest.json'
-          )
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist $f)).Hash.ToLowerInvariant()
-            "$hash  $f"
-          }
-          [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+      - name: Attach files to this run (dry run)
+        if: steps.ref.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Orbit-Release-Dry-Run-${{ steps.ref.outputs.tag }}
+          path: ${{ steps.assets.outputs.list }}
+          retention-days: 7
 
       - name: Upload or create draft GitHub Release
+        if: steps.ref.outputs.dry_run != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.ref.outputs.tag }}
+          ASSET_LIST: ${{ steps.assets.outputs.list }}
         run: |
           $tag = $env:RELEASE_TAG
-          $assets = Get-ChildItem 'src-tauri/target/release/release-assets' -File | ForEach-Object { $_.FullName }
+          $assets = @($env:ASSET_LIST -split "`n" | Where-Object { $_ })
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --clobber

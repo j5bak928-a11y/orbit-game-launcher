@@ -62,9 +62,11 @@ jobs:
           "version=$($tag.TrimStart('v'))" >> $env:GITHUB_OUTPUT
           "dry_run=$dryRun" >> $env:GITHUB_OUTPUT
 
+      # A real release builds the tag. A dry run builds this workflow's own commit,
+      # so changes to the release tooling can be tested before they are tagged.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.ref.outputs.tag }}
+          ref: ${{ steps.ref.outputs.dry_run == 'true' && github.sha || steps.ref.outputs.tag }}
 
       - uses: actions/setup-node@v4
         with:
@@ -101,23 +103,32 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Verify version matches tag
+        id: version
         shell: pwsh
         env:
+          DRY_RUN: ${{ steps.ref.outputs.dry_run }}
           RELEASE_VERSION: ${{ steps.ref.outputs.version }}
         run: |
-          $expected = $env:RELEASE_VERSION
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($pkg -ne $expected -or $tauri -ne $expected) {
-            throw "Version mismatch: tag=$expected package.json=$pkg tauri.conf.json=$tauri"
+          if ($pkg -ne $tauri) { throw "Version mismatch: package.json=$pkg tauri.conf.json=$tauri" }
+          if ($env:DRY_RUN -ne 'true' -and $pkg -ne $env:RELEASE_VERSION) {
+            throw "Version mismatch: tag=$env:RELEASE_VERSION package.json=$pkg tauri.conf.json=$tauri"
           }
+          "version=$pkg" >> $env:GITHUB_OUTPUT
 
       # No signing secret here: tests, npm packages and Rust build scripts run in
       # this step and must never see the key.
       - name: Build and check (same script as local releases, unsigned)
         shell: pwsh
+        env:
+          DRY_RUN: ${{ steps.ref.outputs.dry_run }}
         run: |
-          & ./scripts/windows/build-tauri-local-unsigned.ps1
+          if ($env:DRY_RUN -eq 'true') {
+            & ./scripts/windows/build-tauri-local-unsigned.ps1 -AllowUntaggedBuild
+          } else {
+            & ./scripts/windows/build-tauri-local-unsigned.ps1
+          }
           if (-not $?) { throw 'Release build failed.' }
 
       # Only this step holds the key, and it runs only the signer.
@@ -125,7 +136,7 @@ jobs:
         shell: pwsh
         env:
           DRY_RUN: ${{ steps.ref.outputs.dry_run }}
-          RELEASE_VERSION: ${{ steps.ref.outputs.version }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |

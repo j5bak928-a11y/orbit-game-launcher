@@ -2117,6 +2117,28 @@ fn valid_api_key(value: &Value) -> bool {
     })
 }
 
+/// Settings that belong to this PC and are never taken from a restored backup:
+/// a crafted backup must not switch on automatic backups to a folder (such as
+/// a network share) chosen by someone else, nor replace the user's API key.
+const LOCAL_ONLY_SETTINGS: [&str; 6] = [
+    "steamGridDbApiKey",
+    "autoBackupEnabled",
+    "autoBackupFolder",
+    "autoBackupFrequency",
+    "autoBackupKeep",
+    "autoBackupLastAt",
+];
+
+fn importable_settings(settings: &Value) -> Value {
+    let mut imported = settings.clone();
+    if let Some(map) = imported.as_object_mut() {
+        for key in LOCAL_ONLY_SETTINGS {
+            map.remove(key);
+        }
+    }
+    imported
+}
+
 fn valid_preferences(v: &Value) -> bool {
     ["grid", "list"].contains(&v["view"].as_str().unwrap_or(""))
         && ["name", "recent", "added", "time", "rating"].contains(&v["sort"].as_str().unwrap_or(""))
@@ -3584,7 +3606,7 @@ impl LibraryDatabase {
         let mut errors = Vec::new();
         let mut settings_restored = false;
         if let Some(value) = settings.filter(|value| value.is_object()) {
-            match self.save_settings(value) {
+            match self.save_settings(&importable_settings(value)) {
                 Ok(_) => settings_restored = true,
                 Err(message) => errors.push(format!("Settings: {message}")),
             }
@@ -3709,7 +3731,7 @@ impl LibraryDatabase {
         }
         let mut settings_restored = false;
         if let Some(value) = settings.filter(Value::is_object) {
-            match self.save_settings(&value) {
+            match self.save_settings(&importable_settings(&value)) {
                 Ok(_) => settings_restored = true,
                 Err(message) => errors.push(format!("Settings: {message}")),
             }
@@ -5027,6 +5049,29 @@ mod tests {
             assert_eq!(reloaded["controllerAutoEnter"], json!(true));
             assert_eq!(reloaded["controllerAudio"], json!(true));
             assert_eq!(reloaded["controllerHaptics"], json!(true));
+        });
+    }
+
+    #[test]
+    fn a_restored_backup_cannot_turn_on_automatic_backups_or_set_their_folder() {
+        with_database(|db, _| {
+            let mut payload = db.export_json().unwrap();
+            payload["settings"]["theme"] = json!("light");
+            payload["settings"]["autoBackupEnabled"] = json!(true);
+            payload["settings"]["autoBackupFolder"] = json!(r"\\attacker.example\share");
+            payload["settings"]["autoBackupKeep"] = json!(30);
+            payload["settings"]["steamGridDbApiKey"] = json!("someone_elses_key");
+            let result = db.restore_json(&payload).unwrap();
+            assert_eq!(result["settingsRestored"], true, "{result}");
+            let settings = db.get_settings().unwrap();
+            assert_eq!(
+                settings["theme"], "light",
+                "ordinary preferences still restore"
+            );
+            assert_eq!(settings["autoBackupEnabled"], false);
+            assert_eq!(settings["autoBackupFolder"], "");
+            assert_eq!(settings["autoBackupKeep"], 5);
+            assert_eq!(settings["steamGridDbApiKey"], "");
         });
     }
 

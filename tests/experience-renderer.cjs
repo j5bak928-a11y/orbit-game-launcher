@@ -284,6 +284,31 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    assert.ok(focusRing.width>=2,`focus outline is at least 2px (got ${focusRing.width})`);
    await fixture.close();
   }
+  // Scheduled backups: the switch waits for a folder; schedule, copies and Back up now save.
+  {
+   const fixture=await fixturePage(3);
+   await fixture.locator('nav [data-route=settings]').click();
+   const toggle=fixture.locator('[data-action=setting-toggle][data-key=autoBackupEnabled]');
+   assert.ok(await toggle.isDisabled(),'automatic backups cannot be turned on before a folder is chosen');
+   assert.ok(await fixture.locator('[data-action=backup-now]').isDisabled());
+   await fixture.locator('[data-action=choose-backup-folder]').click();
+   await fixture.locator('.auto-backup-folder').filter({hasText:'C:/Games'}).waitFor();
+   assert.ok(await toggle.isEnabled(),'choosing a folder enables the switch');
+   await toggle.click();
+   await fixture.waitForFunction(()=>document.querySelector('[data-key=autoBackupEnabled]')?.getAttribute('aria-checked')==='true');
+   await fixture.locator('#auto-backup-frequency').selectOption('daily');
+   await fixture.locator('#auto-backup-keep').selectOption('10');
+   const saved=await fixture.evaluate(async()=>(await window.orbit.saveSettings({})));
+   assert.equal(saved.autoBackupEnabled,true);
+   assert.equal(saved.autoBackupFolder,'C:/Games');
+   assert.equal(saved.autoBackupFrequency,'daily');
+   assert.equal(saved.autoBackupKeep,10,'the copies-kept choice is saved as a number');
+   assert.match(await fixture.locator('.auto-backup-last').textContent(),/No automatic backup yet/);
+   await fixture.locator('[data-action=backup-now]').click();
+   await fixture.locator('.auto-backup-last').filter({hasText:'Last backup'}).waitFor();
+   assert.match(await fixture.locator('.auto-backup-last').textContent(),/Last backup: Today/,'Back up now updates the last backup line');
+   await fixture.close();
+  }
   {
    const fixture=await fixturePage(0),shuffle=fixture.locator('.home-page [data-action=shuffle]');
    assert.equal(await shuffle.count(),0,'an empty library hides the Choose for me suggestion action');

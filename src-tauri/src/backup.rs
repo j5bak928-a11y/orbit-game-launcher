@@ -243,6 +243,29 @@ fn gzip_bounded(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(compressed)
 }
 
+/// Read a written portable backup back and confirm it decodes as an Orbit
+/// portable library holding `expected_games` games. Used by scheduled backups
+/// before a new file replaces anything.
+pub(crate) fn verify_portable_backup(path: &Path, expected_games: usize) -> Result<(), String> {
+    let bytes = crate::files::read_regular_bounded(path, MAX_ARCHIVE)?;
+    let unpacked = gunzip_limited(&bytes, MAX_UNCOMPRESSED)?;
+    let envelope: Value = serde_json::from_slice(&unpacked)
+        .map_err(|_| "The new backup could not be read back.".to_string())?;
+    if envelope.get("format").and_then(Value::as_str) != Some(PORTABLE_FORMAT) {
+        return Err("The new backup has an unexpected format.".into());
+    }
+    let games = envelope
+        .pointer("/library/games")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if games != expected_games {
+        return Err(format!(
+            "The new backup holds {games} games instead of {expected_games}."
+        ));
+    }
+    Ok(())
+}
+
 fn gunzip_limited(bytes: &[u8], output_limit: u64) -> Result<Vec<u8>, String> {
     if bytes.len() < 2 || bytes[..2] != [0x1f, 0x8b] || bytes.len() as u64 > MAX_ARCHIVE {
         return Err(err("Invalid Orbit portable backup."));

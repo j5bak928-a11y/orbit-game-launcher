@@ -22,7 +22,7 @@
     'inspectGameFile', 'findOnlineCover', 'chooseArtwork', 'chooseFolder',
     'discoverGames', 'repairSteamArtwork', 'checkLibraryHealth', 'exportStatistics', 'importGames', 'launchGame',
     'openGameFolder', 'openAppData', 'getAppInfo', 'exportLibrary',
-    'restoreLibrary', 'getUpdateStatus', 'checkForUpdates', 'installUpdate'
+    'restoreLibrary', 'runBackupNow', 'getUpdateStatus', 'checkForUpdates', 'installUpdate'
   ];
   const subscribers = new Set();
   const api = {};

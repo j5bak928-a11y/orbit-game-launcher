@@ -38,7 +38,12 @@ const MAX_COLLECTIONS: usize = 100;
 const MAX_LAUNCH_ENV: usize = 40;
 const MAX_LAUNCH_PROFILES: usize = 12;
 const MAX_BULK_IDS: usize = 5_000;
-const SETTING_KEYS: [&str; 18] = [
+const SETTING_KEYS: [&str; 23] = [
+    "autoBackupEnabled",
+    "autoBackupFolder",
+    "autoBackupFrequency",
+    "autoBackupKeep",
+    "autoBackupLastAt",
     "theme",
     "accent",
     "reduceMotion",
@@ -1161,7 +1166,9 @@ fn default_settings() -> Value {
         "onboardingDone": false, "performanceGuard": true,
         "autoUpdates": true, "libraryDensity": "comfortable", "language": "system",
         "controllerAutoEnter": false, "controllerAudio": false, "controllerHaptics": false,
-        "steamGridDbApiKey": ""
+        "steamGridDbApiKey": "",
+        "autoBackupEnabled": false, "autoBackupFolder": "", "autoBackupFrequency": "weekly",
+        "autoBackupKeep": 5, "autoBackupLastAt": ""
     })
 }
 
@@ -1883,6 +1890,17 @@ impl LibraryDatabase {
         if !valid_api_key(&next["steamGridDbApiKey"]) {
             return Err("Invalid SteamGridDB API key.".into());
         }
+        for key in [
+            "autoBackupEnabled",
+            "autoBackupFolder",
+            "autoBackupFrequency",
+            "autoBackupKeep",
+            "autoBackupLastAt",
+        ] {
+            if !valid_setting(key, &next[key]) {
+                return Err("Invalid automatic backup settings.".into());
+            }
+        }
         if let Some(trimmed) = next["steamGridDbApiKey"].as_str().map(str::trim) {
             next["steamGridDbApiKey"] = json!(trimmed);
         }
@@ -2132,7 +2150,19 @@ fn valid_setting(key: &str, value: &Value) -> bool {
         "libraryFolders" => valid_folders(value),
         "discoveryIgnored" => valid_discovery_ignored(value),
         "steamGridDbApiKey" => valid_api_key(value),
-        "reduceMotion"
+        "autoBackupFolder" => value.as_str().is_some_and(|path| {
+            path.is_empty()
+                || (string_length(path) <= 1_024
+                    && !path.chars().any(char::is_control)
+                    && std::path::Path::new(path).is_absolute())
+        }),
+        "autoBackupFrequency" => ["daily", "weekly"].contains(&value.as_str().unwrap_or("")),
+        "autoBackupKeep" => value.as_i64().is_some_and(|keep| (1..=30).contains(&keep)),
+        "autoBackupLastAt" => value.as_str().is_some_and(|stamp| {
+            stamp.is_empty() || chrono::DateTime::parse_from_rfc3339(stamp).is_ok()
+        }),
+        "autoBackupEnabled"
+        | "reduceMotion"
         | "autoScan"
         | "useSteamArtwork"
         | "scanDownloads"
@@ -3344,9 +3374,12 @@ impl LibraryDatabase {
         }
         let collections = Self::list_collections_on(&tx)?;
         let mut settings = self.get_settings()?;
-        // Never export user API keys in portable or JSON library backups.
+        // Never export user API keys in portable or JSON library backups, nor
+        // machine-specific automatic-backup state (a folder on this PC, its last run).
         if let Some(obj) = settings.as_object_mut() {
             obj.remove("steamGridDbApiKey");
+            obj.remove("autoBackupFolder");
+            obj.remove("autoBackupLastAt");
         }
         let result = json!({
             "format": "orbit.library.v1",
@@ -4994,6 +5027,39 @@ mod tests {
             assert_eq!(reloaded["controllerAutoEnter"], json!(true));
             assert_eq!(reloaded["controllerAudio"], json!(true));
             assert_eq!(reloaded["controllerHaptics"], json!(true));
+        });
+    }
+
+    #[test]
+    fn automatic_backup_settings_are_validated_and_kept_out_of_exports() {
+        with_database(|db, _| {
+            let defaults = db.get_settings().unwrap();
+            assert_eq!(defaults["autoBackupEnabled"], false);
+            assert_eq!(defaults["autoBackupFrequency"], "weekly");
+            assert_eq!(defaults["autoBackupKeep"], 5);
+            let folder = std::env::temp_dir().to_string_lossy().into_owned();
+            let saved = db
+                .save_settings(&json!({
+                    "autoBackupEnabled": true, "autoBackupFolder": folder,
+                    "autoBackupFrequency": "daily", "autoBackupKeep": 10,
+                    "autoBackupLastAt": "2026-12-04T10:00:00+00:00"
+                }))
+                .unwrap();
+            assert_eq!(saved["autoBackupKeep"], 10);
+            for bad in [
+                json!({"autoBackupFolder": "relative\\path"}),
+                json!({"autoBackupFrequency": "hourly"}),
+                json!({"autoBackupKeep": 0}),
+                json!({"autoBackupKeep": 31}),
+                json!({"autoBackupLastAt": "yesterday"}),
+                json!({"autoBackupEnabled": "yes"}),
+            ] {
+                assert!(db.save_settings(&bad).is_err(), "{bad} must be rejected");
+            }
+            let exported = db.export_json().unwrap();
+            assert!(exported["settings"].get("autoBackupFolder").is_none());
+            assert!(exported["settings"].get("autoBackupLastAt").is_none());
+            assert_eq!(exported["settings"]["autoBackupFrequency"], "daily");
         });
     }
 

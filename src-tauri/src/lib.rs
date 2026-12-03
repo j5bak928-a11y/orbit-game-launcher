@@ -1,4 +1,5 @@
 mod artwork;
+mod auto_backup;
 mod backup;
 mod database;
 mod files;
@@ -320,6 +321,67 @@ fn valid_art_name(name: &str) -> bool {
             "png" | "jpg" | "jpeg" | "webp"
         )
         && name.len() <= 42
+}
+
+static AUTO_BACKUP_RUNNING: AtomicBool = AtomicBool::new(false);
+static AUTO_BACKUP_NEXT_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+const AUTO_BACKUP_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+const AUTO_BACKUP_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// Write one scheduled backup now and record when it ran. The database lock is
+/// held only while the snapshot is taken and the time is saved, not while the
+/// archive is written.
+fn run_auto_backup(app: &tauri::AppHandle, plan: auto_backup::Plan) -> Result<Value, String> {
+    let state = app.state::<OrbitState>();
+    let payload = lock_or_err(&state.db, "database")?.export_json()?;
+    let now = chrono::Utc::now();
+    let result = auto_backup::run(&payload, &state.artwork_dir, &plan, now)?;
+    lock_or_err(&state.db, "database")?
+        .save_settings(&json!({"autoBackupLastAt": now.to_rfc3339()}))?;
+    Ok(result)
+}
+
+/// Called from the background loop: at most every few minutes, start a
+/// scheduled backup on its own thread when one is due. A failure is reported
+/// once and retried an hour later instead of every check.
+fn maybe_auto_backup(app: &tauri::AppHandle) {
+    {
+        let Ok(mut next) = AUTO_BACKUP_NEXT_CHECK.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if next.is_some_and(|at| now < at) {
+            return;
+        }
+        *next = Some(now + AUTO_BACKUP_CHECK_EVERY);
+    }
+    let state = app.state::<OrbitState>();
+    let Ok(settings) = lock_or_err(&state.db, "database").and_then(|db| db.get_settings()) else {
+        return;
+    };
+    let Some(plan) = auto_backup::due(&settings, chrono::Utc::now()) else {
+        return;
+    };
+    if AUTO_BACKUP_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let outcome = run_auto_backup(&app, plan);
+        AUTO_BACKUP_RUNNING.store(false, Ordering::SeqCst);
+        match outcome {
+            Ok(result) => emit(
+                &app,
+                json!({"type":"autoBackup","ok":true,"path":result["path"]}),
+            ),
+            Err(error) => {
+                if let Ok(mut next) = AUTO_BACKUP_NEXT_CHECK.lock() {
+                    *next = Some(Instant::now() + AUTO_BACKUP_RETRY_AFTER);
+                }
+                emit(&app, json!({"type":"error","message":error}));
+            }
+        }
+    });
 }
 
 pub(crate) fn emit(app: &tauri::AppHandle, payload: Value) {
@@ -1384,6 +1446,16 @@ fn handle_command(app: &tauri::AppHandle, method: &str, args: &[Value]) -> Resul
         "chooseFolder" => Ok(json!(
             choose_folder(app)?.map(|p| p.to_string_lossy().to_string())
         )),
+        "runBackupNow" => {
+            let settings = lock_or_err(&state.db, "database")?.get_settings()?;
+            let plan = auto_backup::configured(&settings)?;
+            if AUTO_BACKUP_RUNNING.swap(true, Ordering::SeqCst) {
+                return Err("A backup is already running.".into());
+            }
+            let result = run_auto_backup(app, plan);
+            AUTO_BACKUP_RUNNING.store(false, Ordering::SeqCst);
+            result
+        }
         "chooseArtwork" => Ok(json!(choose_file(app, &["png", "jpg", "jpeg", "webp"])?
             .map(|path| save_artwork(&path, &state.artwork_dir))
             .transpose()?)),
@@ -2509,6 +2581,7 @@ pub fn run() {
                         }
                         poll_sessions(&handle, &mut diagnostics);
                     };
+                    maybe_auto_backup(&handle);
                     if handle.get_webview_window("main").is_some() {
                         updates::maybe_check_periodic(&handle);
                     }

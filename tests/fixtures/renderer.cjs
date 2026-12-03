@@ -123,6 +123,7 @@ function installFixture({ count }) {
     exportStatistics:async () => ({ path:'orbit-statistics.csv', format:'csv' }),
     exportLibrary:async () => ({ path:'fixture.orbit', portable:true }),
     restoreLibrary:async () => ({ imported:0, skipped:0, errors:[] }),
+    runBackupNow:async () => { if (!settings.autoBackupFolder) throw new Error('Choose a folder for automatic backups first.'); settings = { ...settings, autoBackupLastAt:new Date().toISOString() }; return { path:settings.autoBackupFolder + '/Orbit-Backup-fixture.orbit', games:games.length, removed:0 }; },
     onEvent:callback => { listeners.push(callback); return () => {}; },
   };
   window.fixture = {

@@ -1582,3 +1582,35 @@ body[data-theme=light] .statistics-tooltip{box-shadow:0 14px 32px rgba(20,24,40,
 }
 body[data-reduce-motion=true] .heatmap-cell:not(.is-pad):hover,
 body[data-reduce-motion=true] .heatmap-cell:not(.is-pad).is-stat-active{transform:none}
+
+/* Windows High Contrast (forced colors). The browser drops box-shadows and replaces
+   author colors with the user's system colors, which hid focus rings, selected
+   states, switches and chart bars. System color keywords are honored, so state is
+   restated with Highlight/HighlightText/ButtonText. Selectors start with
+   ":root body" so they outrank the normal rules without !important. */
+@media (forced-colors: active){
+  :root body :focus-visible{outline:2px solid Highlight;outline-offset:2px}
+  :root body .game-card:focus-within .cover{outline:2px solid Highlight;outline-offset:2px}
+  :root body .app-shell .nav-item.active,
+  :root body .platform-chip.active,
+  :root body .view-switch button.selected,
+  :root body .game-row.is-selected{background:Highlight;color:HighlightText;border-color:Highlight;forced-color-adjust:none}
+  /* forced-color-adjust:none above stops the text "backplate" that would otherwise
+     paint a Canvas box behind the label on the Highlight background. */
+  :root body .accent-swatches .swatch{forced-color-adjust:none;border:1px solid CanvasText}
+  :root body .accent-swatches .swatch.chosen{outline:3px solid Highlight;outline-offset:2px}
+  :root body .game-card.poster-card.is-selected .cover{outline:3px solid Highlight;outline-offset:2px}
+  :root body .switch{border:1px solid ButtonText;background:Canvas}
+  :root body .switch:after{background:ButtonText}
+  :root body .switch.on{background:Highlight;border-color:Highlight}
+  :root body .switch.on:after{background:HighlightText}
+  :root body .statistics-bar.has-time,
+  :root body .breakdown-fill{background:Highlight}
+  :root body .breakdown-track{border:1px solid CanvasText}
+  :root body .statistics-bar-slot.is-stat-active,
+  :root body .breakdown-row.is-stat-active,
+  :root body .statistics-recent-row.is-stat-active{outline:2px solid Highlight;outline-offset:2px}
+  /* Heatmap shades are the data itself: keep the app's own colors. */
+  :root body .heatmap-cell:not(.is-pad),
+  :root body .heatmap-legend i{forced-color-adjust:none}
+}

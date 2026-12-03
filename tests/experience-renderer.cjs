@@ -251,6 +251,39 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    assert.equal(await hero.locator('.hero-caption.hero-live').count(),1,'the hero shows Playing now while the featured game runs');
    await fixture.close();
   }
+  // Windows High Contrast (forced colors): focus, selection, switches and chart bars
+  // must stay visible after the browser replaces author colors with system colors.
+  {
+   const fixture=await fixturePage(6);
+   await fixture.emulateMedia({forcedColors:'active'});
+   const probe=await fixture.evaluate(()=>{
+    const color=(css,pseudo)=>{const el=document.createElement('span');el.style.cssText=css;document.body.append(el);const value=getComputedStyle(el,pseudo).backgroundColor;el.remove();return value;};
+    const highlight=color('background:Highlight'),canvas=color('background:Canvas');
+    const make=(cls,tag='div')=>{const el=document.createElement(tag);el.className=cls;el.style.cssText='display:block;width:20px;height:20px';document.body.append(el);return el;};
+    const bar=make('statistics-bar has-time'),fill=make('breakdown-fill'),off=make('switch','button'),on=make('switch on','button');
+    const result={highlight,canvas,
+     bar:getComputedStyle(bar).backgroundColor,fill:getComputedStyle(fill).backgroundColor,
+     switchOff:getComputedStyle(off).backgroundColor,switchOn:getComputedStyle(on).backgroundColor,
+     knobOff:getComputedStyle(off,'::after').backgroundColor,knobOn:getComputedStyle(on,'::after').backgroundColor,
+     activeNav:getComputedStyle(document.querySelector('.sidebar .nav-item.active')).backgroundColor,
+     idleNav:getComputedStyle(document.querySelector('.sidebar .nav-item:not(.active)')).backgroundColor};
+    for(const el of [bar,fill,off,on])el.remove();
+    return result;
+   });
+   assert.notEqual(probe.highlight,probe.canvas,'forced-colors emulation provides distinct system colors');
+   assert.equal(probe.bar,probe.highlight,'statistics bars are painted in Highlight');
+   assert.equal(probe.fill,probe.highlight,'breakdown fills are painted in Highlight');
+   assert.equal(probe.switchOn,probe.highlight,'an on switch uses Highlight');
+   assert.notEqual(probe.switchOff,probe.switchOn,'on and off switches differ');
+   assert.notEqual(probe.knobOff,probe.switchOff,'the switch knob is visible against its track');
+   assert.equal(probe.activeNav,probe.highlight,'the selected navigation item uses Highlight');
+   assert.notEqual(probe.idleNav,probe.activeNav,'selected and unselected navigation items differ');
+   await fixture.locator('#global-search').focus();
+   const focusRing=await fixture.locator('#global-search').evaluate(el=>{const s=getComputedStyle(el);return {style:s.outlineStyle,width:parseFloat(s.outlineWidth)};});
+   assert.equal(focusRing.style,'solid','focused fields show a solid outline in forced colors');
+   assert.ok(focusRing.width>=2,`focus outline is at least 2px (got ${focusRing.width})`);
+   await fixture.close();
+  }
   {
    const fixture=await fixturePage(0),shuffle=fixture.locator('.home-page [data-action=shuffle]');
    assert.equal(await shuffle.count(),0,'an empty library hides the Choose for me suggestion action');

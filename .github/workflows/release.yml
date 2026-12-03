@@ -2,8 +2,9 @@ name: Build and publish signed Windows release
 
 # Builds exactly like a local release: the same GNU-LLVM toolchain and the same
 # scripts/windows/build-tauri-local-unsigned.ps1, which runs the JS/Rust checks,
-# refuses anything but the clean tagged commit, bundles the runtime DLLs, signs
-# the updater files and writes SHA256SUMS.txt via finalize-local-distribution.ps1.
+# refuses anything but the clean tagged commit and bundles the runtime DLLs.
+# Signing happens afterwards in its own step via sign-local-distribution.ps1,
+# which writes latest.json and SHA256SUMS.txt (finalize-local-distribution.ps1).
 
 on:
   workflow_dispatch:
@@ -111,18 +112,32 @@ jobs:
             throw "Version mismatch: tag=$expected package.json=$pkg tauri.conf.json=$tauri"
           }
 
-      - name: Build, check, sign and checksum (same script as local releases)
+      # No signing secret here: tests, npm packages and Rust build scripts run in
+      # this step and must never see the key.
+      - name: Build and check (same script as local releases, unsigned)
+        shell: pwsh
+        run: |
+          & ./scripts/windows/build-tauri-local-unsigned.ps1
+          if (-not $?) { throw 'Release build failed.' }
+
+      # Only this step holds the key, and it runs only the signer.
+      - name: Sign updater files and write latest.json
         shell: pwsh
         env:
           DRY_RUN: ${{ steps.ref.outputs.dry_run }}
+          RELEASE_VERSION: ${{ steps.ref.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if ($env:DRY_RUN -ne 'true' -and [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            if ($env:DRY_RUN -eq 'true') { Write-Output 'Dry run without a signing secret: leaving the build unsigned.'; exit 0 }
             throw 'Missing TAURI_SIGNING_PRIVATE_KEY repository secret required to sign updater artifacts.'
           }
-          & ./scripts/windows/build-tauri-local-unsigned.ps1
-          if (-not $?) { throw 'Release build failed.' }
+          $version = $env:RELEASE_VERSION
+          $release = 'src-tauri/target/x86_64-pc-windows-gnullvm/release'
+          & ./scripts/windows/sign-local-distribution.ps1 -Distribution "$release/local-distribution" -Version $version `
+            -Nsis "$release/bundle/nsis/Orbit Launcher_${version}_x64-setup.exe" -Msi "$release/bundle/msi/Orbit Launcher_${version}_x64_en-US.msi"
+          if (-not $?) { throw 'Signing failed.' }
 
       - name: Collect release files
         id: assets

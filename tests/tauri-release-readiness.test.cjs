@@ -331,7 +331,62 @@ test('local release build runs the CI release gates before compiling and finaliz
   assert.ok(gates.every((index, i) => index > tagCheck && (i === 0 || index > gates[i - 1])),
     'tag check, then check, test, stage, fmt and Rust tests must run in that order');
   assert.ok(gates.at(-1) < firstCompile, 'every gate must run before the first compile');
-  assert.ok(at("'finalize-local-distribution.ps1') -Distribution $dist") > at("Set-Content -LiteralPath (Join-Path $dist 'manifest.json')"));
+  // The signing key is removed from the environment before any check or build runs
+  // and handed only to the signing step afterwards; tauri build never signs.
+  assert.ok(at("SetEnvironmentVariable($key, $null, 'Process')") < gates[0], 'the key is cleared before the first check');
+  assert.doesNotMatch(script, /createUpdaterArtifacts/, 'bundling must not sign (the key would be in the build environment)');
+  const bundle = at('tauri build --target $target --bundles');
+  assert.ok(at("'sign-local-distribution.ps1') -Distribution $dist") > bundle, 'signing happens after bundling');
+  assert.ok(at("'finalize-local-distribution.ps1') -Distribution $dist") > bundle, 'unsigned builds are finalized after bundling');
+  assert.ok(at("Join-Path $dist 'SHA256SUMS.txt'") < at("Set-Content -LiteralPath (Join-Path $dist 'manifest.json')"), 'manifest.json lists the finalized assets');
+});
+
+test('CI release workflow builds with the local script and keeps the signing key out of the build step', () => {
+  const workflow = read('.github/workflows/release.yml');
+  const steps = workflow.split(/\n\s+- name: /).slice(1);
+  const step = name => steps.find(text => text.startsWith(name)) || assert.fail(`missing step: ${name}`);
+  const build = step('Build and check');
+  assert.match(build, /build-tauri-local-unsigned\.ps1/);
+  assert.doesNotMatch(build, /secrets\./, 'the build step must not receive any secret');
+  const sign = step('Sign updater files');
+  assert.match(sign, /secrets\.TAURI_SIGNING_PRIVATE_KEY/);
+  assert.match(sign, /sign-local-distribution\.ps1/);
+  assert.doesNotMatch(sign, /npm |cargo |build-tauri-local-unsigned/, 'the signing step runs only the signer');
+  assert.match(workflow, /LLVM_MINGW_SHA256: [0-9A-F]{64}/, 'the toolchain download is pinned by checksum');
+  assert.match(workflow, /vars\.ENABLE_GITHUB_RELEASE_WORKFLOW == 'true'/, 'tag pushes stay opt-in');
+});
+
+test('sign-local-distribution signs with a throwaway key and writes latest.json and SHA256SUMS', {
+  skip:process.platform !== 'win32'
+}, t => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-sign-'));
+  t.after(() => fs.rmSync(work, {recursive:true, force:true}));
+  const key = path.join(work, 'test.key');
+  const gen = spawnSync('npx.cmd', ['tauri', 'signer', 'generate', '--ci', '-p', '""', '-w', `"${key}"`],
+    {cwd:root, encoding:'utf8', windowsHide:true, timeout:120000, shell:true});
+  assert.equal(gen.status, 0, gen.stderr || gen.stdout);
+  const dist = path.join(work, 'local-distribution');
+  fs.mkdirSync(dist);
+  const nsis = path.join(work, 'Orbit Launcher_9.2.0_x64-setup.exe');
+  const msi = path.join(work, 'Orbit Launcher_9.2.0_x64_en-US.msi');
+  fs.writeFileSync(nsis, 'fake nsis installer');
+  fs.writeFileSync(msi, 'fake msi');
+  fs.writeFileSync(path.join(dist, 'Orbit-Launcher-Portable-9.2.0.zip'), 'fake zip');
+  const env = {...process.env};
+  for (const name of ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PATH', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD']) delete env[name];
+  const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(root, 'scripts', 'windows', 'sign-local-distribution.ps1'),
+    '-Distribution', dist, '-Version', '9.2.0', '-Nsis', nsis, '-Msi', msi, '-PrivateKeyPath', key, '-Repository', 'example/repo'],
+  {cwd:root, encoding:'utf8', windowsHide:true, timeout:120000, env});
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const signature = fs.readFileSync(path.join(dist, 'Orbit-Launcher-Setup-9.2.0.exe.sig'), 'utf8').trim();
+  assert.match(Buffer.from(signature, 'base64').toString('utf8'), /version:9\.2\.0/, 'the app version is bound into the signature');
+  const latest = JSON.parse(fs.readFileSync(path.join(dist, 'latest.json'), 'utf8'));
+  assert.equal(latest.version, '9.2.0');
+  assert.equal(latest.platforms['windows-x86_64'].signature, signature);
+  assert.equal(latest.platforms['windows-x86_64'].url, 'https://github.com/example/repo/releases/download/v9.2.0/Orbit-Launcher-Setup-9.2.0.exe');
+  const listed = fs.readFileSync(path.join(dist, 'SHA256SUMS.txt'), 'utf8').trim().split('\n').map(line => line.split('  ')[1]);
+  assert.deepEqual(listed, ['Orbit-Launcher-Setup-9.2.0.exe', 'Orbit-Launcher-Setup-9.2.0.exe.sig', 'Orbit-Launcher-9.2.0.msi', 'Orbit-Launcher-Portable-9.2.0.zip', 'latest.json']);
 });
 
 function runFinalize(args, cwd) {

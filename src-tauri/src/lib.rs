@@ -372,8 +372,10 @@ fn launch_game_with_profile(
         };
         let watchable = cfg!(windows)
             && (absolute_path("executable")
-                || (matches!(game["source"].as_str(), Some("steam" | "epic" | "xbox"))
-                    && absolute_path("install_path")));
+                || (matches!(
+                    game["source"].as_str(),
+                    Some("steam" | "epic" | "xbox" | "ubisoft" | "amazon" | "ea" | "itch")
+                ) && absolute_path("install_path")));
         if watchable {
             lock_or_err(&state.confirming, "launch confirmation")?
                 .insert(id.into(), Instant::now() + LAUNCH_CONFIRMATION);

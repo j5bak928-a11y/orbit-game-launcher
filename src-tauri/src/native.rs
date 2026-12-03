@@ -1833,6 +1833,516 @@ fn discover_battlenet() -> (Vec<Value>, Vec<String>) {
     (Vec::new(), Vec::new())
 }
 
+// ----- EA app, Ubisoft Connect, Amazon Games and itch.io -----
+// Like the other storefront scanners these read only each launcher's own local
+// records within fixed limits and never start a launcher.
+
+const STORE_DB_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Storefronts whose games launch through the store (a link or its launcher) and
+/// are tracked by any process running from their verified install folder.
+const FOLDER_TRACKED_SOURCES: [&str; 6] = ["steam", "epic", "ubisoft", "amazon", "ea", "itch"];
+
+/// A private copy of a launcher's SQLite database, opened so that a database the
+/// launcher holds open (with a write-ahead log) is never locked or modified.
+struct StoreDbCopy {
+    conn: Option<rusqlite::Connection>,
+    dir: PathBuf,
+}
+
+impl StoreDbCopy {
+    fn open(db: &Path) -> Result<Self, String> {
+        let meta = std::fs::symlink_metadata(db).map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > STORE_DB_MAX_BYTES {
+            return Err("the library database is missing or too large".into());
+        }
+        let dir = std::env::temp_dir().join(format!("orbit-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut copy = StoreDbCopy { conn: None, dir };
+        let target = copy.dir.join("store.sqlite");
+        std::fs::copy(db, &target).map_err(|e| e.to_string())?;
+        for suffix in ["-wal", "-shm"] {
+            let side = PathBuf::from(format!("{}{suffix}", db.display()));
+            if std::fs::symlink_metadata(&side)
+                .is_ok_and(|m| m.is_file() && m.len() <= STORE_DB_MAX_BYTES)
+            {
+                let _ = std::fs::copy(&side, copy.dir.join(format!("store.sqlite{suffix}")));
+            }
+        }
+        copy.conn = Some(
+            rusqlite::Connection::open_with_flags(
+                &target,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        Ok(copy)
+    }
+
+    fn conn(&self) -> &rusqlite::Connection {
+        self.conn
+            .as_ref()
+            .expect("connection is opened in StoreDbCopy::open")
+    }
+}
+
+impl Drop for StoreDbCopy {
+    fn drop(&mut self) {
+        drop(self.conn.take());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn store_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    (!title.is_empty() && safe_text(title, 200)).then(|| title.to_owned())
+}
+
+fn existing_dir(raw: &str) -> Option<PathBuf> {
+    let cleaned = raw.trim().replace('/', "\\");
+    let cleaned = cleaned.trim_end_matches('\\');
+    if !safe_text(cleaned, 4_000) {
+        return None;
+    }
+    let path = PathBuf::from(cleaned);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
+/// Amazon Games keeps installed titles in a local SQLite table (`DbSet`) and the
+/// start command in each game's `fuel.json`.
+fn amazon_game(id: &str, title: &str, install: &str) -> Option<Value> {
+    let id = id.trim();
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let title = store_title(title)?;
+    let dir = existing_dir(install)?;
+    let executable = small_text(&dir.join("fuel.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|fuel| {
+            fuel.pointer("/Main/Command")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .and_then(|command| contained_file(&dir, &command))
+        .filter(|exe| extension(exe) == "exe");
+    Some(json!({
+        "name": title, "source": "amazon", "source_id": id, "install_path": dir,
+        "executable": executable.map(|exe| exe.to_string_lossy().into_owned()).unwrap_or_default(),
+        "launch_uri": format!("amazon-games://play/{id}"), "tags": []
+    }))
+}
+
+fn amazon_games_from_db(db: &Path) -> (Vec<Value>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let copy = match StoreDbCopy::open(db) {
+        Ok(copy) => copy,
+        Err(error) => {
+            warnings.push(format!("Amazon Games library could not be read: {error}"));
+            return (Vec::new(), warnings);
+        }
+    };
+    let rows = copy
+        .conn()
+        .prepare(
+            "SELECT Id, ProductTitle, InstallDirectory FROM DbSet WHERE Installed = 1 LIMIT ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([MAX_ENTRIES as i64], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        });
+    match rows {
+        Ok(rows) => (
+            rows.iter()
+                .filter_map(|(id, title, dir)| amazon_game(id, title, dir))
+                .collect(),
+            warnings,
+        ),
+        Err(_) => {
+            warnings.push("Amazon Games library format was not recognized.".into());
+            (Vec::new(), warnings)
+        }
+    }
+}
+
+fn discover_amazon() -> (Vec<Value>, Vec<String>) {
+    match std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        Some(local) => {
+            let db = local.join(r"Amazon Games\Data\Games\Sql\GameInstallInfo.sqlite");
+            if db.is_file() {
+                amazon_games_from_db(&db)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        }
+        None => (Vec::new(), Vec::new()),
+    }
+}
+
+/// itch.io's app records installs ("caves") in butler.db; each cave's verdict
+/// lists its base folder and launch candidates.
+fn itch_game(id: i64, title: &str, verdict: &str, location: &str, folder: &str) -> Option<Value> {
+    let title = store_title(title)?;
+    let verdict = serde_json::from_str::<Value>(verdict).unwrap_or(Value::Null);
+    let base = verdict
+        .get("basePath")
+        .and_then(Value::as_str)
+        .and_then(existing_dir)
+        .or_else(|| existing_dir(&Path::new(location).join(folder).to_string_lossy()))?;
+    let executable = verdict
+        .get("candidates")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|candidate| candidate.get("path").and_then(Value::as_str))
+        .filter(|path| path.to_ascii_lowercase().ends_with(".exe"))
+        .find_map(|path| contained_file(&base, path))?;
+    Some(json!({
+        "name": title, "source": "itch", "source_id": id.to_string(), "install_path": base,
+        "executable": executable, "tags": []
+    }))
+}
+
+fn itch_games_from_db(db: &Path) -> (Vec<Value>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let copy = match StoreDbCopy::open(db) {
+        Ok(copy) => copy,
+        Err(error) => {
+            warnings.push(format!("itch.io library could not be read: {error}"));
+            return (Vec::new(), warnings);
+        }
+    };
+    let rows = copy
+        .conn()
+        .prepare(
+            "SELECT g.id, g.title, COALESCE(c.verdict, ''), COALESCE(l.path, ''), COALESCE(c.install_folder_name, '')
+             FROM caves c JOIN games g ON g.id = c.game_id
+             LEFT JOIN install_locations l ON l.id = c.install_location_id LIMIT ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([MAX_ENTRIES as i64], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        });
+    match rows {
+        Ok(rows) => (
+            rows.iter()
+                .filter_map(|(id, title, verdict, location, folder)| {
+                    itch_game(*id, title, verdict, location, folder)
+                })
+                .collect(),
+            warnings,
+        ),
+        Err(_) => {
+            warnings.push("itch.io library format was not recognized.".into());
+            (Vec::new(), warnings)
+        }
+    }
+}
+
+fn discover_itch() -> (Vec<Value>, Vec<String>) {
+    match std::env::var_os("APPDATA").map(PathBuf::from) {
+        Some(roaming) => {
+            let db = roaming.join(r"itch\db\butler.db");
+            if db.is_file() {
+                itch_games_from_db(&db)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        }
+        None => (Vec::new(), Vec::new()),
+    }
+}
+
+/// Text of each `<tag ...>text</tag>` element with its start-tag attributes, in
+/// document order. Enough for EA's flat installerdata.xml; no entities beyond
+/// the five predefined ones are expanded.
+fn xml_elements(xml: &str, tag: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut rest = xml;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        if !after.starts_with(|c: char| c == '>' || c.is_whitespace()) {
+            rest = after;
+            continue;
+        }
+        let Some(head_end) = after.find('>') else {
+            break;
+        };
+        let attributes = after[..head_end].to_owned();
+        let body = &after[head_end + 1..];
+        let Some(end) = body.find(&close) else { break };
+        let text = body[..end]
+            .trim()
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        found.push((attributes, text));
+        rest = &body[end + close.len()..];
+        if found.len() >= 256 {
+            break;
+        }
+    }
+    found
+}
+
+/// EA app (and Origin) games carry `__Installer\installerdata.xml` with their
+/// titles, content IDs and the runtime executable.
+fn ea_game(dir: &Path) -> Option<Value> {
+    let xml = small_text(&dir.join(r"__Installer\installerdata.xml")).ok()?;
+    let titles = xml_elements(&xml, "gameTitle");
+    let title = titles
+        .iter()
+        .find(|(attributes, _)| attributes.contains("en_US"))
+        .or_else(|| titles.first())
+        .and_then(|(_, text)| store_title(text))
+        .or_else(|| store_title(&filename(dir)))?;
+    let runtime = xml.find("<runtime").map_or("", |at| &xml[at..]);
+    let executable = xml_elements(runtime, "filePath")
+        .into_iter()
+        .map(|(_, path)| match path.rfind(']') {
+            Some(at) => path[at + 1..].trim().to_owned(),
+            None => path,
+        })
+        .filter(|path| path.to_ascii_lowercase().ends_with(".exe"))
+        .find_map(|path| contained_file(dir, &path))?;
+    let source_id = xml_elements(&xml, "contentID")
+        .into_iter()
+        .map(|(_, id)| id)
+        .find(|id| !id.is_empty() && safe_text(id, 128))
+        .unwrap_or_else(|| filename(dir).to_ascii_lowercase());
+    Some(json!({
+        "name": title, "source": "ea", "source_id": source_id, "install_path": dir,
+        "executable": executable, "tags": []
+    }))
+}
+
+fn ea_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    #[cfg(windows)]
+    {
+        for (var, folder) in [
+            ("ProgramFiles", "EA Games"),
+            ("ProgramFiles(x86)", "Origin Games"),
+        ] {
+            if let Some(prefix) = std::env::var_os(var) {
+                add_root(&mut roots, PathBuf::from(prefix).join(folder));
+            }
+        }
+        // The EA app stores a custom library folder in its user settings files.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let settings = PathBuf::from(local).join(r"Electronic Arts\EA Desktop");
+            if let Ok((entries, _)) = entries_at(&settings, 64) {
+                for entry in entries {
+                    let path = entry.path();
+                    if extension(&path) != "ini" {
+                        continue;
+                    }
+                    let Ok(text) = small_text(&path) else {
+                        continue;
+                    };
+                    for line in text.lines() {
+                        if let Some(value) = line.trim().strip_prefix("user.downloadinplacedir=") {
+                            if let Some(dir) = existing_dir(value) {
+                                add_root(&mut roots, dir);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn discover_ea() -> (Vec<Value>, Vec<String>) {
+    let mut games = Vec::new();
+    let mut warnings = Vec::new();
+    let mut ids = HashSet::new();
+    let mut budget = MAX_ENTRIES;
+    for root in ea_roots() {
+        let Ok((entries, truncated)) = entries_at(&root, budget) else {
+            continue;
+        };
+        budget = budget.saturating_sub(entries.len());
+        if truncated {
+            warnings.push(format!(
+                "EA app scan reached its entry limit in {}",
+                root.display()
+            ));
+        }
+        for entry in entries {
+            if !entry
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink())
+            {
+                continue;
+            }
+            if let Some(game) = ea_game(&entry.path()) {
+                if ids.insert(field(&game, "source_id").to_ascii_lowercase()) {
+                    games.push(game);
+                }
+            }
+        }
+        if budget == 0 {
+            break;
+        }
+    }
+    (games, warnings)
+}
+
+/// Ubisoft Connect lists installs only in the registry
+/// (HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\<id>\InstallDir).
+/// Its games start through uplay:// links and are tracked by install folder.
+fn ubisoft_game(id: &str, install: &str) -> Option<Value> {
+    if id.is_empty() || id.len() > 10 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let dir = existing_dir(install)?;
+    let title = store_title(&filename(&dir))?;
+    Some(json!({
+        "name": title, "source": "ubisoft", "source_id": id, "install_path": dir,
+        "executable": "", "launch_uri": format!("uplay://launch/{id}/0"), "tags": []
+    }))
+}
+
+#[cfg(windows)]
+fn ubisoft_installs() -> Vec<(String, String)> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            options: u32,
+            sam: u32,
+            out: *mut isize,
+        ) -> i32;
+        fn RegEnumKeyExW(
+            hkey: isize,
+            index: u32,
+            name: *mut u16,
+            name_len: *mut u32,
+            reserved: *mut u32,
+            class: *mut u16,
+            class_len: *mut u32,
+            last_write: *mut c_void,
+        ) -> i32;
+        fn RegGetValueW(
+            hkey: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            data_len: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const KEY_READ_WOW64_32: u32 = 0x20019 | 0x0200;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    let mut hkey: isize = 0;
+    let path = wide(std::ffi::OsStr::new(r"SOFTWARE\Ubisoft\Launcher\Installs"));
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            0,
+            KEY_READ_WOW64_32,
+            &mut hkey,
+        )
+    } != 0
+        || hkey == 0
+    {
+        return Vec::new();
+    }
+    let value = wide(std::ffi::OsStr::new("InstallDir"));
+    let mut installs = Vec::new();
+    let mut name = [0u16; 64];
+    for index in 0..512_u32 {
+        let mut len = name.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                hkey,
+                index,
+                name.as_mut_ptr(),
+                &mut len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            break;
+        }
+        let Ok(id) = String::from_utf16(&name[..len as usize]) else {
+            continue;
+        };
+        let child = wide(std::ffi::OsStr::new(&id));
+        let mut buf = [0u16; 1024];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                hkey,
+                child.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status == 0 && bytes >= 2 {
+            let len = (bytes as usize / 2).min(buf.len());
+            if let Ok(dir) = String::from_utf16(&buf[..len]) {
+                installs.push((id, dir.trim_end_matches('\0').to_owned()));
+            }
+        }
+    }
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    installs
+}
+
+fn discover_ubisoft() -> (Vec<Value>, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let games = ubisoft_installs()
+            .iter()
+            .filter_map(|(id, dir)| ubisoft_game(id, dir))
+            .collect();
+        (games, Vec::new())
+    }
+    #[cfg(not(windows))]
+    (Vec::new(), Vec::new())
+}
+
 // Strict, bounded XML structure+attribute reader for MicrosoftGame.config.
 // No DTD, CDATA, external entities, XInclude or remote resource processing.
 // Unlike a start-tag regex, it rejects unmatched/misnested closing tags,
@@ -2953,6 +3463,10 @@ pub fn discover_games(settings: &Value) -> Result<Value, String> {
         ("epic", discover_epic),
         ("gog", discover_gog),
         ("battlenet", discover_battlenet),
+        ("ea", discover_ea),
+        ("ubisoft", discover_ubisoft),
+        ("amazon", discover_amazon),
+        ("itch", discover_itch),
     ] {
         let tick = Instant::now();
         let (games, notes) = discover();
@@ -3067,6 +3581,7 @@ fn validate_uri(raw: &str) -> Result<(), String> {
         "origin",
         "ea",
         "battlenet",
+        "amazon-games",
     ]
     .contains(&parsed.scheme())
     {
@@ -3918,7 +4433,7 @@ fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String>
         }
         let source = field(game, "source");
         let folder = field(game, "install_path");
-        if !["steam", "epic"].contains(&source) || !Path::new(folder).is_absolute() {
+        if !FOLDER_TRACKED_SOURCES.contains(&source) || !Path::new(folder).is_absolute() {
             continue;
         }
         let path = Path::new(folder);
@@ -3931,6 +4446,10 @@ fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String>
             "steamapps",
             "common",
             "epic games",
+            "ea games",
+            "origin games",
+            "ubisoft game launcher",
+            "amazon games",
         ];
         if path.parent().is_none()
             || generic.contains(&filename(path).to_ascii_lowercase().as_str())
@@ -4046,7 +4565,7 @@ fn has_trackable_activity_target(entries: &[Value]) -> bool {
         }
         let source = field(game, "source");
         let folder = field(game, "install_path");
-        ["steam", "epic"].contains(&source) && Path::new(folder).is_absolute()
+        FOLDER_TRACKED_SOURCES.contains(&source) && Path::new(folder).is_absolute()
     })
 }
 
@@ -4433,6 +4952,144 @@ mod tests {
             Some("A & B & C")
         );
         assert!(xml_unescape_attribute("&secret;").is_none());
+    }
+
+    #[test]
+    fn amazon_and_itch_libraries_are_read_from_copies_of_their_databases() {
+        let root = std::env::temp_dir().join(format!("orbit-scan-test-{}", uuid::Uuid::new_v4()));
+        let amazon_dir = root.join("Amazon Library").join("Space Game");
+        std::fs::create_dir_all(&amazon_dir).unwrap();
+        std::fs::write(amazon_dir.join("SpaceGame.exe"), b"stub").unwrap();
+        std::fs::write(
+            amazon_dir.join("fuel.json"),
+            r#"{"Main":{"Command":"SpaceGame.exe"}}"#,
+        )
+        .unwrap();
+        let amazon_db = root.join("GameInstallInfo.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&amazon_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE DbSet (Id TEXT, ProductTitle TEXT, InstallDirectory TEXT, Installed INTEGER);",
+            )
+            .unwrap();
+            let dir = amazon_dir.to_string_lossy().into_owned();
+            conn.execute(
+                "INSERT INTO DbSet VALUES ('amzn1.adg.product.abc-123', 'Space Game', ?1, 1)",
+                [&dir],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO DbSet VALUES ('gone', 'Removed', ?1, 0)",
+                [&dir],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO DbSet VALUES ('bad id!', 'Bad', ?1, 1)", [&dir])
+                .unwrap();
+        }
+        let (games, warnings) = amazon_games_from_db(&amazon_db);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(games.len(), 1, "only installed titles with valid ids");
+        assert_eq!(games[0]["source"], "amazon");
+        assert_eq!(
+            games[0]["launch_uri"],
+            "amazon-games://play/amzn1.adg.product.abc-123"
+        );
+        assert!(validate_uri(field(&games[0], "launch_uri")).is_ok());
+        assert!(field(&games[0], "executable").ends_with("SpaceGame.exe"));
+
+        let itch_dir = root.join("itch apps").join("tiny-quest");
+        std::fs::create_dir_all(itch_dir.join("bin")).unwrap();
+        std::fs::write(itch_dir.join("bin").join("TinyQuest.exe"), b"stub").unwrap();
+        let itch_db = root.join("butler.db");
+        {
+            let conn = rusqlite::Connection::open(&itch_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT);
+                 CREATE TABLE install_locations (id TEXT PRIMARY KEY, path TEXT);
+                 CREATE TABLE caves (id TEXT PRIMARY KEY, game_id INTEGER, verdict TEXT,
+                                     install_folder_name TEXT, install_location_id TEXT);
+                 INSERT INTO games VALUES (42, 'Tiny Quest');",
+            )
+            .unwrap();
+            let verdict = json!({
+                "basePath": itch_dir,
+                "candidates": [{"path": "bin/readme.txt"}, {"path": "bin/TinyQuest.exe", "flavor": "windows"}]
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO caves VALUES ('c1', 42, ?1, 'tiny-quest', 'loc')",
+                [&verdict],
+            )
+            .unwrap();
+        }
+        let (games, warnings) = itch_games_from_db(&itch_db);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0]["source"], "itch");
+        assert_eq!(games[0]["source_id"], "42");
+        assert!(field(&games[0], "executable").ends_with("TinyQuest.exe"));
+
+        let (none, warnings) = itch_games_from_db(&amazon_db);
+        assert!(
+            none.is_empty(),
+            "a database of another format yields no games"
+        );
+        assert!(!warnings.is_empty(), "and a warning instead of an error");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ea_installer_manifest_gives_title_executable_and_content_id() {
+        let root = std::env::temp_dir().join(format!("orbit-ea-test-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("EA SPORTS FC 27");
+        std::fs::create_dir_all(dir.join("__Installer")).unwrap();
+        std::fs::write(dir.join("FC27.exe"), b"stub").unwrap();
+        std::fs::write(
+            dir.join("__Installer").join("installerdata.xml"),
+            r#"<DiPManifest version="4.0"><gameTitles>
+<gameTitle locale="de_DE">EA SPORTS FC 27 (DE)</gameTitle><gameTitle locale="en_US">EA SPORTS FC&amp;27</gameTitle>
+</gameTitles><contentIDs><contentID>Origin.SFT.50.0001234</contentID></contentIDs>
+<runtime><launcher uid="1"><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\EA Games\EA SPORTS FC 27\Install Dir]FC27.exe</filePath></launcher></runtime>
+</DiPManifest>"#,
+        )
+        .unwrap();
+        let game = ea_game(&dir).expect("a complete manifest is recognized");
+        assert_eq!(
+            game["name"], "EA SPORTS FC&27",
+            "the en_US title wins and entities are decoded"
+        );
+        assert_eq!(game["source"], "ea");
+        assert_eq!(game["source_id"], "Origin.SFT.50.0001234");
+        assert!(field(&game, "executable").ends_with("FC27.exe"));
+        std::fs::remove_file(dir.join("FC27.exe")).unwrap();
+        assert!(
+            ea_game(&dir).is_none(),
+            "a manifest whose executable is missing is skipped"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ubisoft_installs_become_uplay_links_tracked_by_install_folder() {
+        let root = std::env::temp_dir().join(format!("orbit-ubi-test-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("Assassin's Creed Valhalla");
+        std::fs::create_dir_all(&dir).unwrap();
+        let registry_style = format!("{}/", dir.to_string_lossy().replace('\\', "/"));
+        let game = ubisoft_game("13504", &registry_style).expect("a valid install");
+        assert_eq!(game["name"], "Assassin's Creed Valhalla");
+        assert_eq!(game["launch_uri"], "uplay://launch/13504/0");
+        assert!(validate_uri(field(&game, "launch_uri")).is_ok());
+        assert!(ubisoft_game("abc", &registry_style).is_none());
+        assert!(ubisoft_game("13504", r"C:\does\not\exist").is_none());
+        let mut tracked = game.clone();
+        tracked["id"] = json!("ubi");
+        let found =
+            match_game_processes(&json!([tracked]), &[dir.join("bin").join("ACValhalla.exe")]);
+        assert!(
+            found.contains("ubi"),
+            "processes under the install folder count as playing"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

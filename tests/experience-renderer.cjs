@@ -339,6 +339,30 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    assert(!Object.hasOwn(game,'cover-search-title'));
    await fixture.close();
   }
+  // Process-watch rules: the editor validates and saves the tracked process names.
+  {
+   const fixture=await fixturePage(1);
+   await fixture.locator('header [data-action=add]').click();
+   await fixture.locator('#game-name').fill('Launcher Wrapped');
+   await fixture.locator('#game-executable').fill('C:/Games/Wrapped/Launcher.exe');
+   await fixture.locator('#game-form summary').filter({hasText:'Advanced launch options'}).click();
+   assert.equal(await fixture.locator('#game-watch').getAttribute('aria-describedby'),'game-watch-help','the help text describes the field');
+   await fixture.locator('#game-watch').fill('C:\\Games\\Wrapped\\Game.exe');
+   await fixture.locator('#game-form [type=submit]').click();
+   assert.equal(await fixture.locator('#game-form').count(),1,'an invalid process name keeps the editor open');
+   assert.equal(await fixture.locator('#game-watch').getAttribute('aria-invalid'),'true','a full path is rejected');
+   await fixture.locator('#game-watch').fill(' Game.exe, GameHelper.exe ,, ');
+   await fixture.locator('#game-form [type=submit]').click();
+   await fixture.locator('#game-form').waitFor({state:'detached'});
+   const saved=await fixture.evaluate(async()=>(await window.orbit.listGames()).find(item=>item.name==='Launcher Wrapped'));
+   assert.deepEqual(saved.watch_processes,['Game.exe','GameHelper.exe'],'names are trimmed and empty entries dropped');
+   await fixture.locator('.game-card').filter({hasText:'Launcher Wrapped'}).first().locator('.game-menu').click();
+   await fixture.locator('#game-actions-popup [data-action=edit]').click();
+   await fixture.locator('#game-form').waitFor();
+   assert.ok(await fixture.locator('#game-watch').isVisible(),'Advanced launch options open when a game has tracked processes');
+   assert.equal(await fixture.locator('#game-watch').inputValue(),'Game.exe, GameHelper.exe','saved rules show when editing again');
+   await fixture.close();
+  }
   // v0.6.0: personal notes & ratings (editor, details, search/sort), Library Health Check, and SteamGridDB key setting.
   {
    const fixture=await fixturePage(4);

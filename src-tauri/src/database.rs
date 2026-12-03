@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
 
-const GAME_COLUMNS: &str = "id,name,source,source_id,executable,launch_uri,install_path,cover,banner,icon,genre,tags,favorite,total_play_seconds,last_played_at,created_at,updated_at,launch_args,working_dir,cover_fit,cover_position,play_status,hidden,launch_env,launch_profiles,notes,rating";
+const GAME_COLUMNS: &str = "id,name,source,source_id,executable,launch_uri,install_path,cover,banner,icon,genre,tags,favorite,total_play_seconds,last_played_at,created_at,updated_at,launch_args,working_dir,cover_fit,cover_position,play_status,hidden,launch_env,launch_profiles,notes,rating,watch_processes";
 const GAME_FIELDS: [&str; 9] = [
     "source_id",
     "executable",
@@ -163,6 +163,71 @@ fn clean_launch_args_value(value: &Value) -> DbResult<Value> {
         }
         _ => Err("Launch arguments must be an array of short strings.".into()),
     }
+}
+
+pub(crate) const WATCH_PROCESS_LIMIT: usize = 16;
+
+/// The stored JSON text for a cleaned game's tracked processes (`[]` when absent).
+fn watch_processes_text(game: &Value) -> String {
+    match game.get("watch_processes") {
+        Some(list @ Value::Array(_)) => list.to_string(),
+        _ => "[]".into(),
+    }
+}
+
+/// Process names whose running instances count as playing this game, for games
+/// that start through another launcher, a mod manager or a bootstrapper that
+/// exits. Accepts an array or a comma/newline separated string of bare `.exe`
+/// file names (no paths), trimmed and de-duplicated case-insensitively.
+pub(crate) fn clean_watch_processes(value: &Value) -> DbResult<Value> {
+    let parts: Vec<String> = match value {
+        Value::Null => Vec::new(),
+        Value::String(text) if text.trim_start().starts_with('[') => {
+            return clean_watch_processes(
+                &serde_json::from_str::<Value>(text)
+                    .map_err(|_| "Tracked processes must be a list of .exe names.".to_string())?,
+            )
+        }
+        Value::String(text) => text
+            .split([',', ';', '\n', '\r'])
+            .map(str::to_owned)
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).ok_or(()))
+            .collect::<Result<_, _>>()
+            .map_err(|_| "Tracked processes must be a list of .exe names.".to_string())?,
+        _ => return Err("Tracked processes must be a list of .exe names.".into()),
+    };
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for part in parts {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let valid = lower.ends_with(".exe")
+            && lower.len() > 4
+            && string_length(name) <= 260
+            && !name.chars().any(|c| {
+                c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            });
+        if !valid {
+            return Err(format!(
+                "\"{name}\" is not a process name. Use names like Game.exe, without a folder."
+            ));
+        }
+        if seen.insert(lower) {
+            names.push(Value::String(name.to_owned()));
+        }
+    }
+    if names.len() > WATCH_PROCESS_LIMIT {
+        return Err(format!(
+            "List at most {WATCH_PROCESS_LIMIT} tracked processes."
+        ));
+    }
+    Ok(Value::Array(names))
 }
 
 fn clean_launch_profiles(value: &Value) -> DbResult<Value> {
@@ -1308,6 +1373,8 @@ pub fn clean_game(raw: &Value, previous: Option<&Value>) -> DbResult<Value> {
     let launch_env = clean_launch_env(picked(raw, previous, "launch_env").unwrap_or(&Value::Null))?;
     let launch_profiles =
         clean_launch_profiles(picked(raw, previous, "launch_profiles").unwrap_or(&Value::Null))?;
+    let watch_processes =
+        clean_watch_processes(picked(raw, previous, "watch_processes").unwrap_or(&Value::Null))?;
     let raw_tags = picked(raw, previous, "tags")
         .cloned()
         .unwrap_or_else(|| json!([]));
@@ -1389,6 +1456,7 @@ pub fn clean_game(raw: &Value, previous: Option<&Value>) -> DbResult<Value> {
     result.insert("play_status".into(), json!(play_status));
     result.insert("launch_env".into(), launch_env);
     result.insert("launch_profiles".into(), launch_profiles);
+    result.insert("watch_processes".into(), watch_processes);
     result.insert("notes".into(), json!(notes));
     result.insert("rating".into(), json!(rating));
     result.insert(
@@ -1586,7 +1654,7 @@ fn game_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "last_played_at".into(),
         json!(row.get::<_, Option<String>>("last_played_at")?),
     );
-    for field in ["tags", "launch_args", "launch_profiles"] {
+    for field in ["tags", "launch_args", "launch_profiles", "watch_processes"] {
         let value = row.get::<_, String>(field)?;
         game.insert(
             field.into(),
@@ -1629,7 +1697,7 @@ fn migrate(conn: &mut Connection) -> DbResult<()> {
             play_status TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0,
             launch_env TEXT NOT NULL DEFAULT '{}', launch_profiles TEXT NOT NULL DEFAULT '[]',
             notes TEXT NOT NULL DEFAULT '', rating INTEGER NOT NULL DEFAULT 0,
-            duplicate_key TEXT NOT NULL DEFAULT ''
+            duplicate_key TEXT NOT NULL DEFAULT '', watch_processes TEXT NOT NULL DEFAULT '[]'
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions (
@@ -1693,6 +1761,10 @@ fn migrate(conn: &mut Connection) -> DbResult<()> {
         ("notes", "notes TEXT NOT NULL DEFAULT ''"),
         ("rating", "rating INTEGER NOT NULL DEFAULT 0"),
         ("duplicate_key", "duplicate_key TEXT NOT NULL DEFAULT ''"),
+        (
+            "watch_processes",
+            "watch_processes TEXT NOT NULL DEFAULT '[]'",
+        ),
     ] {
         if !columns.contains(name) {
             tx.execute_batch(&format!("ALTER TABLE games ADD COLUMN {definition}"))
@@ -2029,18 +2101,21 @@ impl LibraryDatabase {
 
     pub fn list_activity_games(&self) -> DbResult<Value> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,name,source,install_path,executable,launch_uri FROM games
-             WHERE executable != '' OR (install_path != '' AND (source IN ('steam','epic') OR launch_uri != ''))"
+            "SELECT id,name,source,install_path,executable,launch_uri,watch_processes FROM games
+             WHERE executable != '' OR watch_processes != '[]'
+                OR (install_path != '' AND (source IN ('steam','epic') OR launch_uri != ''))"
         ).map_err(error)?;
         let entries = stmt
             .query_map([], |row| {
+                let watch = row.get::<_, String>(6)?;
                 Ok(json!({
                     "id": row.get::<_, String>(0)?,
                     "name": row.get::<_, String>(1)?,
                     "source": row.get::<_, String>(2)?,
                     "install_path": row.get::<_, String>(3)?,
                     "executable": row.get::<_, String>(4)?,
-                    "launch_uri": row.get::<_, String>(5)?
+                    "launch_uri": row.get::<_, String>(5)?,
+                    "watch_processes": serde_json::from_str::<Value>(&watch).unwrap_or_else(|_| json!([]))
                 }))
             })
             .map_err(error)?
@@ -2262,15 +2337,16 @@ fn insert_on(
     let launch_env = game["launch_env"].to_string();
     let launch_profiles = game["launch_profiles"].to_string();
     let rating = game["rating"].as_i64().unwrap_or(0).clamp(0, 5);
+    let watch_processes = watch_processes_text(game);
     conn.execute(
         "INSERT INTO games (
             id,name,source,source_id,executable,launch_uri,install_path,cover,banner,icon,
             genre,tags,favorite,total_play_seconds,last_played_at,created_at,updated_at,
             launch_args,working_dir,cover_fit,cover_position,play_status,hidden,
-            launch_env,launch_profiles,notes,rating,duplicate_key
+            launch_env,launch_profiles,notes,rating,duplicate_key,watch_processes
         ) VALUES (
             ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,NULL,?14,?15,
-            ?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26
+            ?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27
         )",
         params![
             id,
@@ -2298,7 +2374,8 @@ fn insert_on(
             launch_profiles,
             field(game, "notes"),
             rating,
-            key
+            key,
+            watch_processes
         ],
     )
     .map_err(|e| {
@@ -2357,13 +2434,14 @@ fn update_on(conn: &Connection, id: &str, patch: &Value) -> DbResult<Value> {
     let launch_env = game["launch_env"].to_string();
     let launch_profiles = game["launch_profiles"].to_string();
     let rating = game["rating"].as_i64().unwrap_or(0).clamp(0, 5);
+    let watch_processes = watch_processes_text(&game);
     conn.execute(
         "UPDATE games SET
             name=?1,source=?2,source_id=?3,executable=?4,launch_uri=?5,install_path=?6,
             cover=?7,banner=?8,icon=?9,genre=?10,tags=?11,favorite=?12,
             launch_args=?13,working_dir=?14,cover_fit=?15,cover_position=?16,
             play_status=?17,hidden=?18,launch_env=?19,launch_profiles=?20,
-            notes=?21,rating=?22,duplicate_key=?23,updated_at=?24 WHERE id=?25",
+            notes=?21,rating=?22,duplicate_key=?23,updated_at=?24,watch_processes=?26 WHERE id=?25",
         params![
             field(&game, "name"),
             field(&game, "source"),
@@ -2389,7 +2467,8 @@ fn update_on(conn: &Connection, id: &str, patch: &Value) -> DbResult<Value> {
             rating,
             key,
             date,
-            id
+            id,
+            watch_processes
         ],
     )
     .map_err(|e| {
@@ -4994,6 +5073,84 @@ mod tests {
             assert_eq!(reloaded["controllerAutoEnter"], json!(true));
             assert_eq!(reloaded["controllerAudio"], json!(true));
             assert_eq!(reloaded["controllerHaptics"], json!(true));
+        });
+    }
+
+    #[test]
+    fn watch_processes_are_validated_stored_and_listed_for_activity_tracking() {
+        assert_eq!(
+            clean_watch_processes(&json!(" FC27.exe, EAAntiCheat.GameService.exe ;fc27.EXE\n"))
+                .unwrap(),
+            json!(["FC27.exe", "EAAntiCheat.GameService.exe"])
+        );
+        assert_eq!(clean_watch_processes(&Value::Null).unwrap(), json!([]));
+        assert_eq!(
+            clean_watch_processes(&json!("[\"Game.exe\"]")).unwrap(),
+            json!(["Game.exe"])
+        );
+        for bad in [
+            json!(r"C:\Games\Game.exe"),
+            json!("game"),
+            json!(".exe"),
+            json!("bad|name.exe"),
+            json!([1]),
+            json!(7),
+        ] {
+            assert!(
+                clean_watch_processes(&bad).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        let too_many: Vec<String> = (0..=WATCH_PROCESS_LIMIT)
+            .map(|i| format!("p{i}.exe"))
+            .collect();
+        assert!(clean_watch_processes(&json!(too_many)).is_err());
+
+        with_database(|db, _| {
+            let game = db
+                .upsert(&json!({
+                    "name": "Launcher Game",
+                    "source": "steam",
+                    "source_id": "777",
+                    "launch_uri": "steam://rungameid/777"
+                }))
+                .unwrap()["game"]
+                .clone();
+            assert_eq!(game["watch_processes"], json!([]));
+            let id = game["id"].as_str().unwrap().to_string();
+            let polled = |db: &LibraryDatabase| {
+                db.list_activity_games()
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|g| g["id"] == id.as_str())
+                    .cloned()
+            };
+            assert!(
+                polled(db).is_none(),
+                "no install path and no rules: nothing to watch"
+            );
+            let updated = db
+                .update(&id, &json!({"watch_processes": "Game.exe, Helper.exe"}))
+                .unwrap();
+            assert_eq!(
+                updated["watch_processes"],
+                json!(["Game.exe", "Helper.exe"])
+            );
+            assert_eq!(
+                polled(db).expect("watch-rule games are polled")["watch_processes"],
+                json!(["Game.exe", "Helper.exe"])
+            );
+            let edited = db.update(&id, &json!({"notes": "kept"})).unwrap();
+            assert_eq!(
+                edited["watch_processes"],
+                json!(["Game.exe", "Helper.exe"]),
+                "unrelated edits keep the rules"
+            );
+            assert!(db
+                .update(&id, &json!({"watch_processes": r"C:\x\Game.exe"}))
+                .is_err());
         });
     }
 

@@ -3294,6 +3294,13 @@ pub fn launch_game_with_profile(game: &Value, profile_id: Option<&str>) -> Resul
         .spawn()
         .map_err(|error| format!("Could not launch {}: {error}", field(game, "name")))?;
     let pid = child.id();
+    if !watched_process_names(game).is_empty() {
+        // Process-watch rules: the started executable may be a launcher or
+        // bootstrapper that exits while the game keeps running, so playtime
+        // follows the listed processes (activity tracking), not this child.
+        drop(child);
+        return Ok(json!({"mode":"external","pid":pid,"tracked":false,"message":"Game launched."}));
+    }
     active.insert(
         id.to_owned(),
         DirectSession {
@@ -3894,9 +3901,25 @@ fn suppress_store_for_direct_alias(
     }
 }
 
+/// Lower-cased `.exe` names a game asks to be tracked by (its process-watch rules).
+fn watched_process_names(game: &Value) -> Vec<String> {
+    game.get("watch_processes")
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|name| name.trim().to_ascii_lowercase())
+                .filter(|name| name.ends_with(".exe") && !name.contains(['/', '\\']))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String> {
     let mut exact: HashMap<String, HashSet<String>> = HashMap::new();
     let mut folders: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut named: HashMap<String, HashSet<String>> = HashMap::new();
     let Some(games) = games.as_array() else {
         return HashSet::new();
     };
@@ -3904,6 +3927,9 @@ fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String>
         let id = field(game, "id");
         if id.is_empty() {
             continue;
+        }
+        for name in watched_process_names(game) {
+            named.entry(name).or_default().insert(id.to_string());
         }
         let executable = field(game, "executable");
         if !executable.is_empty()
@@ -3946,6 +3972,13 @@ fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String>
     for file in inventory {
         if extension(file) != "exe" || !file.is_absolute() {
             continue;
+        }
+        // Explicit process-watch rules: a name listed by exactly one game counts
+        // as that game wherever it runs from (launcher- or mod-manager-started).
+        if let Some(ids) = named.get(&filename(file).to_ascii_lowercase()) {
+            if ids.len() == 1 {
+                found.extend(ids.iter().cloned());
+            }
         }
         let key = normalize_windows_path(&file.to_string_lossy());
         if let Some(ids) = exact.get(&key) {
@@ -4039,6 +4072,9 @@ fn has_trackable_activity_target(entries: &[Value]) -> bool {
     entries.iter().any(|game| {
         if field(game, "id").is_empty() {
             return false;
+        }
+        if !watched_process_names(game).is_empty() {
+            return true;
         }
         let executable = field(game, "executable");
         if !executable.is_empty() && Path::new(executable).is_absolute() {
@@ -4433,6 +4469,49 @@ mod tests {
             Some("A & B & C")
         );
         assert!(xml_unescape_attribute("&secret;").is_none());
+    }
+
+    #[test]
+    fn watch_rules_match_named_processes_anywhere_and_stay_unique() {
+        let games = json!([
+            {"id":"a","name":"A","source":"manual","executable":"","watch_processes":["Game.exe"]},
+            {"id":"b","name":"B","source":"manual","executable":"","watch_processes":["Shared.exe"]},
+            {"id":"c","name":"C","source":"manual","executable":"","watch_processes":["shared.EXE"]}
+        ]);
+        let inventory = vec![
+            PathBuf::from(r"D:\Mods\Loader\GAME.exe"),
+            PathBuf::from(r"C:\Elsewhere\Shared.exe"),
+        ];
+        let found = match_game_processes(&games, &inventory);
+        assert!(found.contains("a"), "a listed name matches from any folder");
+        assert!(
+            !found.contains("b") && !found.contains("c"),
+            "a name listed by two games is ambiguous and matches neither"
+        );
+        assert!(has_trackable_activity_target(games.as_array().unwrap()));
+        assert!(!has_trackable_activity_target(&[
+            json!({"id":"z","name":"Z","source":"manual"})
+        ]));
+    }
+
+    #[test]
+    fn watch_rule_launch_hands_tracking_to_activity_polling() {
+        let exe = std::env::current_exe().unwrap();
+        let game = json!({
+            "id": "watch-rule-launch",
+            "name": "Watch Rule Launch",
+            "source": "manual",
+            "executable": exe.to_string_lossy(),
+            "launch_args": ["--list"],
+            "watch_processes": ["RealGame.exe"]
+        });
+        let result = launch_game_with_profile(&game, None).unwrap();
+        assert_eq!(result["mode"], "external");
+        assert_eq!(result["tracked"], false);
+        assert!(
+            !direct().lock().unwrap().contains_key("watch-rule-launch"),
+            "the started process is not tracked directly"
+        );
     }
 
     #[test]

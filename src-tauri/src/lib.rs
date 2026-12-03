@@ -370,8 +370,12 @@ fn launch_game_with_profile(
                 .as_str()
                 .is_some_and(|path| Path::new(path).is_absolute())
         };
+        let has_watch_rules = game["watch_processes"]
+            .as_array()
+            .is_some_and(|names| !names.is_empty());
         let watchable = cfg!(windows)
             && (absolute_path("executable")
+                || has_watch_rules
                 || (matches!(game["source"].as_str(), Some("steam" | "epic" | "xbox"))
                     && absolute_path("install_path")));
         if watchable {

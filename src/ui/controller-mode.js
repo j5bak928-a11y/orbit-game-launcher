@@ -36,6 +36,8 @@
 		ea: "EA app",
 		ubisoft: "Ubisoft Connect",
 		battlenet: "Battle.net",
+		amazon: "Amazon Games",
+		itch: "itch.io",
 		folder: "Local",
 		manual: "Manual",
 	};

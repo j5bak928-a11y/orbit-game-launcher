@@ -58,7 +58,7 @@ const SETTING_KEYS: [&str; 18] = [
     "controllerHaptics",
     "steamGridDbApiKey",
 ];
-const SOURCES: [&str; 9] = [
+const SOURCES: [&str; 11] = [
     "manual",
     "steam",
     "epic",
@@ -67,6 +67,8 @@ const SOURCES: [&str; 9] = [
     "ubisoft",
     "battlenet",
     "xbox",
+    "amazon",
+    "itch",
     "folder",
 ];
 const MAX_SESSION_SECONDS: i64 = 7 * 86_400;

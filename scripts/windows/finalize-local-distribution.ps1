@@ -55,9 +55,16 @@ if ($older.Count -gt 0) {
     }
 }
 
+# .NET hashing, not Get-FileHash: Windows PowerShell started from PowerShell 7
+# inherits its module path and then cannot auto-load Microsoft.PowerShell.Utility.
+function Get-Sha256Hex([string]$path) {
+    $digest = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { [BitConverter]::ToString($digest.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $digest.Dispose() }
+}
 $lines = foreach ($name in $assets) {
-    $path = Join-Path $dist $name
-    '{0}  {1}' -f (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant(), $name
+    '{0}  {1}' -f (Get-Sha256Hex (Join-Path $dist $name)), $name
 }
 $sums = Join-Path $dist 'SHA256SUMS.txt'
 [IO.File]::WriteAllText($sums, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))

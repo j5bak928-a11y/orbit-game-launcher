@@ -444,6 +444,8 @@ test('finalize-local-distribution fails on a missing asset and writes no checksu
   fs.writeFileSync(path.join(dist, 'Orbit-Launcher-Portable-9.1.0.zip'), 'zip');
   const run = runFinalize(['-Distribution', dist, '-Version', '9.1.0', '-Msi', msi, '-Signed'], dist);
   assert.notEqual(run.status, 0);
-  assert.match(run.stderr + run.stdout, /Missing release asset: .*Orbit-Launcher-Setup-9\.1\.0\.exe/);
+  // PowerShell wraps error text at the console width (narrower on CI runners).
+  const unwrapped = (run.stderr + run.stdout).replace(/\s*\r?\n\s*/g, '');
+  assert.match(unwrapped, /Missing release asset:\s*\S*Orbit-Launcher-Setup-9\.1\.0\.exe/);
   assert.equal(fs.existsSync(path.join(dist, 'SHA256SUMS.txt')), false);
 });

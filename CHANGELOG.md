@@ -2,6 +2,14 @@
 
 This changelog covers the changes users receive with Orbit's Windows desktop releases. **Starting with 0.3.4, native Rust/Tauri 2 is the sole Orbit Launcher application** (Electron has been retired and removed). Starting with **0.3.6**, in-app updates verify Ed25519 signatures via GitHub Releases (`latest.json`), while manual installers remain Authenticode-unsigned. Release files appear on [GitHub Releases](https://github.com/j5bak928-a11y/orbit-game-launcher/releases); check the version and `SHA256SUMS.txt` before installing.
 
+## 0.7.0 — More Stores, Accurate Playtime & Automatic Backups
+
+- **Tracked processes:** In **Edit Game → Advanced launch options**, list the `.exe` names that count as playing a game (for example `FC27.exe`). Games started through another launcher, a mod manager or a bootstrapper that exits now record their real playtime instead of a few seconds. A name listed by two games counts for neither.
+- **Four more stores:** Scan now finds installed games from the **EA app** (and Origin), **Ubisoft Connect**, **Amazon Games** and **itch.io**, reading only each store's own local records and never starting a launcher. Their playtime is tracked from the game's install folder.
+- **Automatic backups:** In **Settings → Library backup**, choose a folder (a second drive, a NAS or a OneDrive/Dropbox folder), a daily or weekly schedule and how many copies to keep. Each backup is read back to verify it before it is kept, a failed backup never removes an older one, and only Orbit's own `Orbit-Backup-…` files are ever deleted. **Back up now** runs one immediately. These settings stay on this PC and are never taken from a restored backup.
+- **Windows High Contrast:** Keyboard focus, selected items, switches, statistics bars and accent colors stay visible with Windows High Contrast themes.
+- **Release integrity:** CI releases now build with the same toolchain and checks as local releases, and the updater signing key is kept away from tests and the build in both.
+
 ## 0.6.3 — A Clearer Overview
 
 - **Relative play dates:** The Overview hero and Continue playing cards show **Today**, **Yesterday** or **3 days ago** for the past week, then a short date (with the year only for older years), in the language chosen in Orbit. Hovering the hero's date shows the full date.

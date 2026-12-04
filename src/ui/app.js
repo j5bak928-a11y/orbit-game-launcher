@@ -251,78 +251,101 @@ async function maybeAutoEnterControllerMode(){
 const sourceNames={steam:'Steam',epic:'Epic Games',gog:'GOG',ea:'EA app',ubisoft:'Ubisoft Connect',battlenet:'Battle.net',xbox:'Xbox / PC Game Pass',amazon:'Amazon Games',itch:'itch.io',folder:'Local',manual:'Manual'};
 const palette=['#8b7aff','#5bafef','#fc8ca8','#53c5b3','#f3a65c','#bf87f5'];
 function artwork(token){return /^[a-f\d-]{36}\.(jpg|jpeg|png|webp)$/.test(token||'')?(window.OrbitArtworkUrl?.(token)||`orbit-art://file/${token}`):null}
+function artworkThumb(token){return /^[a-f\d-]{36}\.(jpg|jpeg|png|webp)$/.test(token||'')?(window.OrbitArtworkThumbUrl?.(token)||artwork(token)):null}
 // One image per card in the common case: loading the icon behind every
 // valid cover doubles image work. An invalid/unavailable cover loads its icon
 // only after image validation (see ensureImageFallback below).
-function coverImage(g,priority=false){const cover=artwork(g.cover),icon=artwork(g.icon);const fallback=icon&&!cover?`<span class="cover-icon-frame"><img class="cover-icon" src="${icon}" loading="lazy" decoding="async" alt="" /></span>`:'';const title=`<span class="cover-placeholder-symbol">${ic('gamepad',29)}</span><span class="cover-placeholder-title">${esc(g.name)}</span>`;const poster=cover?`<img class="cover-image ${g.cover_fit==='contain'?'fit-contain':''} position-${['top','bottom'].includes(g.cover_position)?g.cover_position:'center'}" src="${cover}" data-fallback-icon="${icon||''}" loading="${priority?'eager':'lazy'}" decoding="async" ${priority?'fetchpriority="high"':''} alt="" />`:'';return fallback+title+poster;}
+function coverImage(g,priority=false){const cover=priority?artwork(g.cover):artworkThumb(g.cover),icon=artwork(g.icon);const fallback=icon&&!cover?`<span class="cover-icon-frame"><img class="cover-icon" src="${icon}" loading="lazy" decoding="async" alt="" /></span>`:'';const title=`<span class="cover-placeholder-symbol">${ic('gamepad',29)}</span><span class="cover-placeholder-title">${esc(g.name)}</span>`;const poster=cover?`<img class="cover-image ${g.cover_fit==='contain'?'fit-contain':''} position-${['top','bottom'].includes(g.cover_position)?g.cover_position:'center'}" src="${cover}" data-fallback-icon="${icon||''}" loading="${priority?'eager':'lazy'}" decoding="async" ${priority?'fetchpriority="high"':''} alt="" />`:'';return fallback+title+poster;}
 function timeLabel(seconds){if(!seconds)return t('Not played yet');const total=Math.max(1,Math.round(seconds/60)),hrs=Math.floor(total/60),mins=total%60;return hrs?t('{hours}h {minutes}m played',{hours:formatNumber(hrs),minutes:formatNumber(mins)}):t('{minutes}m played',{minutes:formatNumber(total)})}
 function sourceLabel(game){return game.source==='folder'?t('Local'):game.source==='manual'?t('Manual'):t(sourceNames[game.source]||'Game')}
 function formatDate(date){if(!date)return t('Never');const d=new Date(date);return Number.isNaN(d.getTime())?t('Unknown'):(window.OrbitI18n?.formatDate?.(d,{month:'short',day:'numeric',year:'numeric'})??new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'}).format(d))}
+const relativeTimeFormatters=Object.create(null);
+const nameCollator=typeof Intl!=='undefined'&&typeof Intl.Collator==='function'?new Intl.Collator():null;
+const compareNames=(a,b)=>nameCollator?nameCollator.compare(a,b):a.localeCompare(b);
 // Recency for "continue playing" surfaces: Today / Yesterday / 3 days ago within a week
 // (local calendar days, translated by Intl), then a date without the current year.
 function recentDate(date,now=new Date()){
  const d=new Date(date);if(!date||Number.isNaN(d.getTime()))return formatDate(date);
  const day=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()).getTime(),days=Math.round((day(now)-day(d))/864e5),lang=window.OrbitI18n?.getLanguage?.()||'en';
- if(days>=0&&days<7){try{const text=new Intl.RelativeTimeFormat(lang,{numeric:'auto'}).format(-days,'day');return text.charAt(0).toLocaleUpperCase(lang)+text.slice(1)}catch{}}
+ if(days>=0&&days<7){try{let formatter=relativeTimeFormatters[lang];if(!formatter){formatter=new Intl.RelativeTimeFormat(lang,{numeric:'auto'});relativeTimeFormatters[lang]=formatter;}const text=formatter.format(-days,'day');return text.charAt(0).toLocaleUpperCase(lang)+text.slice(1)}catch{}}
  if(d.getFullYear()!==now.getFullYear())return formatDate(date);
  return window.OrbitI18n?.formatDate?.(d,{month:'short',day:'numeric'})??new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'}).format(d);
 }
 function accentTextColor(hex,resolved){if(resolved!=='light')return hex;const linear=c=>{const s=c/255;return s<=0.03928?s/12.92:((s+0.055)/1.055)**2.4};const lum=(r,g,b)=>0.2126*linear(r)+0.7152*linear(g)+0.0722*linear(b);const bgLum=lum(244,245,250);let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);for(let step=0;step<24&&(bgLum+0.05)/(lum(r,g,b)+0.05)<4.8;step++){r=Math.round(r*0.86);g=Math.round(g*0.86);b=Math.round(b*0.86);}return `#${[r,g,b].map(v=>v.toString(16).padStart(2,'0')).join('')}`;}
-function setupTheme(){const theme=state.settings?.theme||'dark';const resolved=theme==='system'&&window.matchMedia?.('(prefers-color-scheme: light)').matches?'light':theme==='system'?'dark':theme;document.documentElement.dataset.theme=resolved;document.documentElement.style.colorScheme=resolved;document.body.dataset.theme=resolved;document.body.dataset.reduceMotion=String(!!state.settings?.reduceMotion);document.body.dataset.density=state.settings?.libraryDensity==='compact'?'compact':'comfortable';const accent=state.settings?.accent||palette[0];document.documentElement.style.setProperty('--accent',accent);document.documentElement.style.setProperty('--accent-text',accentTextColor(accent,resolved));const n=parseInt(accent.slice(1),16);document.documentElement.style.setProperty('--accent-rgb',`${n>>16},${(n>>8)&255},${n&255}`);document.documentElement.style.setProperty('--accent-ink','#11121d')}
+function setupTheme(){const theme=state.settings?.theme||'dark';const resolved=theme==='system'&&window.matchMedia?.('(prefers-color-scheme: light)').matches?'light':theme==='system'?'dark':theme;document.documentElement.dataset.theme=resolved;document.documentElement.style.colorScheme=resolved;document.body.dataset.theme=resolved;document.body.dataset.reduceMotion=String(!!state.settings?.reduceMotion);document.body.dataset.density=state.settings?.libraryDensity==='compact'?'compact':'comfortable';const accent=state.settings?.accent||palette[0];document.documentElement.style.setProperty('--accent',accent);document.documentElement.style.setProperty('--accent-text',accentTextColor(accent,resolved));const n=parseInt(accent.slice(1),16);document.documentElement.style.setProperty('--accent-rgb',`${n>>16},${(n>>8)&255},${n&255}`);document.documentElement.style.setProperty('--accent-ink','#11121d');virtualLayout=null;}
 function totalHours(){return formatNumber(Math.round(state.games.filter(g=>!g.hidden).reduce((sum,g)=>sum+(g.total_play_seconds||0),0)/3600*10)/10)}
-const sortedGames=arr=>arr.slice().sort((a,b)=>state.sort==='recent'?(Date.parse(b.last_played_at||0)||0)-(Date.parse(a.last_played_at||0)||0)||a.name.localeCompare(b.name):state.sort==='added'?(Date.parse(b.created_at||0)||0)-(Date.parse(a.created_at||0)||0):state.sort==='time'?(b.total_play_seconds||0)-(a.total_play_seconds||0):state.sort==='rating'?(Number(b.rating)||0)-(Number(a.rating)||0)||(b.total_play_seconds||0)-(a.total_play_seconds||0)||a.name.localeCompare(b.name):a.name.localeCompare(b.name));
+function sortedGames(arr){
+ if(state.sort==='recent'||state.sort==='added'){
+  const field=state.sort==='recent'?'last_played_at':'created_at';
+  const decorated=arr.map(g=>({g,ts:Date.parse(g[field]||0)||0}));
+  decorated.sort((a,b)=>(b.ts-a.ts)||(state.sort==='recent'?compareNames(a.g.name,b.g.name):0));
+  return decorated.map(item=>item.g);
+ }
+ return arr.slice().sort((a,b)=>state.sort==='time'?(b.total_play_seconds||0)-(a.total_play_seconds||0):state.sort==='rating'?(Number(b.rating)||0)-(Number(a.rating)||0)||(b.total_play_seconds||0)-(a.total_play_seconds||0)||compareNames(a.name,b.name):compareNames(a.name,b.name));
+}
 let filterCache=null;
 function filtered(){const key=[state.games,state.collections,state.route,state.filter,state.status,state.collection,state.playtime,state.showHidden,state.tag,state.genre,state.sort,state.query];if(filterCache&&key.every((x,i)=>filterCache.key[i]===x))return filterCache.value;
   const ops=state.query.trim()?parseSearchOperators(state.query):null;
-  let a=state.games.slice();
-  if(ops?.hidden)a=a.filter(g=>g.hidden);
-  else if(!state.showHidden)a=a.filter(g=>!g.hidden);
-  if(state.route==='favorites'||ops?.favorite)a=a.filter(g=>g.favorite);
-  if(state.route==='recent')a=a.filter(g=>g.last_played_at);
-  if(state.filter!=='all')a=a.filter(g=>g.source===state.filter);
-  if(state.status!=='all')a=a.filter(g=>state.status==='none'?!g.play_status:g.play_status===state.status);
-  if(state.collection!=='all'){
-   const col=state.collections.find(c=>c.id===state.collection);
-   const set=new Set(col?.game_ids||[]);
-   a=a.filter(g=>set.has(g.id));
-  }
-  if(state.playtime!=='all')a=a.filter(g=>matchesPlaytimeFilter(g.total_play_seconds,state.playtime));
-  if(state.tag!=='all')a=a.filter(g=>g.tags?.includes(state.tag));
-  if(state.genre!=='all')a=a.filter(g=>g.genre===state.genre);
-  if(ops){
-   if(ops.status)a=a.filter(g=>ops.status==='none'?!g.play_status:g.play_status===ops.status);
-   if(ops.source)a=a.filter(g=>(g.source||'').toLocaleLowerCase()===ops.source);
-   if(ops.tag)a=a.filter(g=>(g.tags||[]).some(tag=>tag.toLocaleLowerCase().includes(ops.tag)));
-   if(ops.collection){
-    const matchedCols=state.collections.filter(c=>c.name.toLocaleLowerCase().includes(ops.collection));
-    const colGameIds=new Set(matchedCols.flatMap(c=>c.game_ids||[]));
-    a=a.filter(g=>colGameIds.has(g.id));
-   }
-   if(ops.playtime){
-    a=a.filter(g=>{
+  const wantHidden=Boolean(ops?.hidden);
+  const wantFav=state.route==='favorites'||Boolean(ops?.favorite);
+  const wantRecent=state.route==='recent';
+  const colSet=state.collection!=='all'?new Set(state.collections.find(c=>c.id===state.collection)?.game_ids||[]):null;
+  const opColSet=ops?.collection?new Set(state.collections.filter(c=>c.name.toLocaleLowerCase().includes(ops.collection)).flatMap(c=>c.game_ids||[])):null;
+  const textTerms=ops?.text||[];
+  const a=[];
+  for(const g of state.games){
+   if(wantHidden?!g.hidden:(!state.showHidden&&g.hidden))continue;
+   if(wantFav&&!g.favorite)continue;
+   if(wantRecent&&!g.last_played_at)continue;
+   if(state.filter!=='all'&&g.source!==state.filter)continue;
+   if(state.status!=='all'&&(state.status==='none'?Boolean(g.play_status):g.play_status!==state.status))continue;
+   if(colSet&&!colSet.has(g.id))continue;
+   if(state.playtime!=='all'&&!matchesPlaytimeFilter(g.total_play_seconds,state.playtime))continue;
+   if(state.tag!=='all'&&!g.tags?.includes(state.tag))continue;
+   if(state.genre!=='all'&&g.genre!==state.genre)continue;
+   if(ops){
+    if(ops.status&&(ops.status==='none'?Boolean(g.play_status):g.play_status!==ops.status))continue;
+    if(ops.source&&(g.source||'').toLocaleLowerCase()!==ops.source)continue;
+    if(ops.tag&&!(g.tags||[]).some(tag=>tag.toLocaleLowerCase().includes(ops.tag)))continue;
+    if(opColSet&&!opColSet.has(g.id))continue;
+    if(ops.playtime){
      const secs=Number(g.total_play_seconds)||0;
-     if(ops.playtime.op==='eq')return secs===ops.playtime.seconds;
-     if(ops.playtime.op==='<')return secs<ops.playtime.seconds;
-     return secs>=ops.playtime.seconds;
-    });
-   }
-   if(ops.rating){
-    a=a.filter(g=>{
+     if(ops.playtime.op==='eq'){if(secs!==ops.playtime.seconds)continue;}
+     else if(ops.playtime.op==='<'){if(secs>=ops.playtime.seconds)continue;}
+     else if(secs<ops.playtime.seconds)continue;
+    }
+    if(ops.rating){
      const r=Number(g.rating)||0;
-     if(ops.rating.op==='>=')return r>=ops.rating.value;
-     if(ops.rating.op==='<=')return r<=ops.rating.value;
-     if(ops.rating.op==='>')return r>ops.rating.value;
-     if(ops.rating.op==='<')return r<ops.rating.value;
-     return r===ops.rating.value;
-    });
+     if(ops.rating.op==='>='){if(r<ops.rating.value)continue;}
+     else if(ops.rating.op==='<='){if(r>ops.rating.value)continue;}
+     else if(ops.rating.op==='>'){if(r<=ops.rating.value)continue;}
+     else if(ops.rating.op==='<'){if(r>=ops.rating.value)continue;}
+     else if(r!==ops.rating.value)continue;
+    }
+    if(textTerms.length){
+     const statusText=statusLabel(g.play_status);
+     const tags=g.tags||[];
+     let matchedAll=true;
+     for(const q of textTerms){
+      let matched=false;
+      for(const v of [g.name,g.genre,g.source,g.notes,statusText]){
+       if(v?.toLocaleLowerCase().includes(q)){matched=true;break;}
+      }
+      if(!matched){
+       for(const tag of tags){if(tag?.toLocaleLowerCase().includes(q)){matched=true;break;}}
+      }
+      if(!matched){matchedAll=false;break;}
+     }
+     if(!matchedAll)continue;
+    }
    }
-   for(const q of ops.text){a=a.filter(g=>[g.name,g.genre,g.source,g.notes,statusLabel(g.play_status),...(g.tags||[])].some(v=>(v||'').toLocaleLowerCase().includes(q)));}
+   a.push(g);
   }
   const result=sortedGames(a);filterCache={key,value:result};return result;
 }
 function card(g){const playing=state.runningIds?.includes(g.id);const selected=state.selectMode&&state.selectedGames.has(g.id);return `<article class="game-card poster-card ${playing?'is-playing':''} ${selected?'is-selected':''} ${g.hidden?'is-hidden-game':''}" data-id="${esc(g.id)}" title="${esc(g.name)}"><div class="cover cinematic-card-cover">${coverImage(g)}<span class="cover-letter">${esc(g.name.slice(0,2))}</span><button type="button" class="card-open-trigger" data-action="${state.selectMode?'toggle-select':'detail'}" data-id="${esc(g.id)}" aria-label="${tr(state.selectMode?'Select {name}':'View details for {name}',{name:g.name})}"></button>${state.selectMode?`<label class="bulk-check" aria-label="${tr('Select {name}',{name:g.name})}"><input type="checkbox" data-select-game="${esc(g.id)}" ${selected?'checked':''}/></label>`:''}${playing?`<span class="cover-live-badge"><i class="live-dot" aria-hidden="true"></i>${tr('Playing')}</span>`:''}<button type="button" class="favorite-float ${g.favorite?'active':''}" data-action="favorite" data-id="${esc(g.id)}" aria-label="${tr(g.favorite?'Remove favorite':'Add favorite')}" aria-pressed="${!!g.favorite}">${ic('heart',19)}</button><button type="button" class="game-menu card-menu-float" data-action="game-actions" data-id="${esc(g.id)}" aria-label="${tr('Actions for {name}',{name:g.name})}" aria-haspopup="menu" aria-controls="game-actions-popup" aria-expanded="false">${ic('dots',19)}</button><button type="button" class="cover-play" data-action="launch" data-id="${esc(g.id)}" aria-label="${tr('Launch {name}',{name:g.name})}">${ic('play',17)}<span>${tr('Spelen')}</span></button><div class="game-label"><div><span class="game-name" title="${esc(g.name)}">${esc(g.name)}</span><span class="game-meta">${playing?tr('● Playing now'):g.play_status?`${esc(statusLabel(g.play_status))} · ${esc(timeLabel(g.total_play_seconds))}`:esc(timeLabel(g.total_play_seconds))}</span></div></div></div></article>`}
 function rowGame(g){const selected=state.selectMode&&state.selectedGames.has(g.id);const st=statusLabel(g.play_status);return `<article class="game-row ${selected?'is-selected':''} ${g.hidden?'is-hidden-game':''}" data-id="${esc(g.id)}">${state.selectMode?`<label class="bulk-row-check" aria-label="${tr('Select {name}',{name:g.name})}"><input type="checkbox" data-select-game="${esc(g.id)}" ${selected?'checked':''}/></label>`:''}<button type="button" class="row-open-trigger" data-action="${state.selectMode?'toggle-select':'detail'}" data-id="${esc(g.id)}" aria-label="${tr(state.selectMode?'Select {name}':'View {name}',{name:g.name})}">
-  <div class="row-cover">${esc(g.name.slice(0,1))}${!artwork(g.cover)&&artwork(g.icon)?`<img src="${artwork(g.icon)}" alt="" loading="lazy" decoding="async" class="list-game-icon" />`:''}${artwork(g.cover)?`<img src="${artwork(g.cover)}" data-fallback-icon="${artwork(g.icon)||''}" alt="" loading="lazy" decoding="async" />`:''}</div>
+  <div class="row-cover">${esc(g.name.slice(0,1))}${!artwork(g.cover)&&artwork(g.icon)?`<img src="${artwork(g.icon)}" alt="" loading="lazy" decoding="async" class="list-game-icon" />`:''}${artworkThumb(g.cover)?`<img src="${artworkThumb(g.cover)}" data-fallback-icon="${artwork(g.icon)||''}" alt="" loading="lazy" decoding="async" />`:''}</div>
   <div class="row-info"><h3>${esc(g.name)}${g.hidden?` <span class="status-pill status-hidden">${tr('Hidden')}</span>`:''}${st?` <span class="status-pill status-${esc(g.play_status)}">${esc(st)}</span>`:''}${Number(g.rating)>0?` <span class="row-rating" aria-label="${tr('Rated {rating} out of 5',{rating:formatNumber(g.rating)})}">${ic('starFilled',12)} ${formatNumber(g.rating)}</span>`:''}</h3><p>${esc(sourceLabel(g))}${g.tags?.length?' · '+esc(g.tags.slice(0,2).join(', ')):''}</p></div></button>
   <div class="row-right"><span class="playtime">${esc(timeLabel(g.total_play_seconds))}</span><button type="button" class="ghost-btn" data-action="favorite" data-id="${esc(g.id)}" aria-label="${tr(g.favorite?'Remove favorite':'Add favorite')}" aria-pressed="${!!g.favorite}">${ic('heart',17)}</button><button type="button" class="ghost-btn row-menu-btn" data-action="game-actions" data-id="${esc(g.id)}" aria-label="${tr('Actions for {name}',{name:g.name})}" aria-haspopup="menu" aria-controls="game-actions-popup" aria-expanded="false">${ic('dots',17)}</button><button type="button" class="ghost-btn row-play" data-action="launch" data-id="${esc(g.id)}">${ic('play',15)} ${tr('Play')}</button></div></article>`}
 function sidebarCollections(){
@@ -720,7 +743,7 @@ function statisticsContent(){
   ${statisticsHeatmapPanel(result)}
   ${statisticsBreakdownsPanel(result)}
   <section class="statistics-panel" aria-labelledby="statistics-recent-title"><div class="statistics-panel-head"><div><span class="statistics-kicker">${tr('SESSION RECORDS')}</span><h2 class="statistics-panel-title" id="statistics-recent-title">${tr('Recently played games')}</h2><p class="statistics-panel-subtitle">${tr('Latest games with completed sessions')}</p></div></div>
-   ${rows.length?`<div class="statistics-recent-list">${rows.map((game,index)=>{const art=artwork(game.cover)||artwork(game.icon);return `<div class="statistics-recent-row" data-stat-kind="recent" data-stat-index="${index}" tabindex="0">${art?`<img src="${art}" loading="lazy" decoding="async" alt="" />`:`<div class="statistics-recent-placeholder" aria-hidden="true">${ic('gamepad',18)}</div>`}<div class="statistics-recent-name"><strong class="statistics-recent-title">${esc(game.name||t('Unknown game'))}</strong><span class="statistics-recent-source">${tr(sourceNames[game.source]||'Recorded game')} · ${esc(formatDate(game.lastPlayedAt))}</span></div><span class="statistics-recent-duration">${esc(statisticsTime(game.seconds))}</span></div>`}).join('')}</div>`:`<p class="statistics-empty">${tr('No completed game sessions have been recorded yet.')}</p>`}
+   ${rows.length?`<div class="statistics-recent-list">${rows.map((game,index)=>{const art=artworkThumb(game.cover)||artwork(game.icon);return `<div class="statistics-recent-row" data-stat-kind="recent" data-stat-index="${index}" tabindex="0">${art?`<img src="${art}" loading="lazy" decoding="async" alt="" />`:`<div class="statistics-recent-placeholder" aria-hidden="true">${ic('gamepad',18)}</div>`}<div class="statistics-recent-name"><strong class="statistics-recent-title">${esc(game.name||t('Unknown game'))}</strong><span class="statistics-recent-source">${tr(sourceNames[game.source]||'Recorded game')} · ${esc(formatDate(game.lastPlayedAt))}</span></div><span class="statistics-recent-duration">${esc(statisticsTime(game.seconds))}</span></div>`}).join('')}</div>`:`<p class="statistics-empty">${tr('No completed game sessions have been recorded yet.')}</p>`}
   </section>
   <p class="statistics-disclaimer"><span class="statistics-info-icon">${ic('info',15)}</span> ${tr('Based on recorded sessions.')} ${esc(note+adjusted+integrity+inProgress)}${tr('Older records may include duplicates or incomplete tracking, and these figures can differ from game library lifetime totals.')}</p>
  </div>`;
@@ -795,7 +818,7 @@ function libraryFiltersPopover(genres,tags){
    </div>
   </div></details>`;
 }
-function libraryView(){const subtitle={library:'',favorites:'',recent:''};const activeCol=state.route==='library'&&state.collection!=='all'?state.collections.find(c=>c.id===state.collection):null;const title={library:activeCol?activeCol.name:t('Your game library'),favorites:t('Your favorites'),recent:t('Recently played')};const tags=[...new Set(state.games.flatMap(g=>g.tags||[]))].sort((a,b)=>a.localeCompare(b)).slice(0,100);const genres=[...new Set(state.games.map(g=>g.genre).filter(Boolean))].sort((a,b)=>a.localeCompare(b)).slice(0,100);const initialCount=filtered().length;
+function libraryView(){const subtitle={library:'',favorites:'',recent:''};const activeCol=state.route==='library'&&state.collection!=='all'?state.collections.find(c=>c.id===state.collection):null;const title={library:activeCol?activeCol.name:t('Your game library'),favorites:t('Your favorites'),recent:t('Recently played')};const tags=[...new Set(state.games.flatMap(g=>g.tags||[]))].sort(compareNames).slice(0,100);const genres=[...new Set(state.games.map(g=>g.genre).filter(Boolean))].sort(compareNames).slice(0,100);const initialCount=filtered().length;
  return `<section class="page library-page ${state.selectMode?'in-select-mode':''}">${headline('',title[state.route],subtitle[state.route],`<button class="secondary-btn" data-action="scan">${ic('refresh',15)} ${tr('Scan for games')}</button>`)}
  <div class="library-bar-top"><div id="platform-filter-slot">${platformFilters()}</div><div class="library-facets-actions"><button type="button" class="secondary-btn facet-btn" data-action="manage-collections">${ic('folder',15)} ${tr('Collections')}</button><button type="button" class="secondary-btn facet-btn ${state.selectMode?'is-active':''}" data-action="toggle-select-mode" aria-pressed="${state.selectMode}">${ic('check',15)} ${tr(state.selectMode?'Done selecting':'Select')}</button></div></div>
  <div class="library-controls"><div class="control-left"><span class="library-count" id="game-result-count">${formatNumber(initialCount)} ${tr(initialCount===1?'game':'games')}</span>
@@ -805,7 +828,7 @@ function libraryView(){const subtitle={library:'',favorites:'',recent:''};const 
  <div class="view-switch" aria-label="${tr('Library display')}"><button data-action="view" data-view="grid" class="${state.view==='grid'?'selected':''}" aria-label="${tr('Grid view')}" aria-pressed="${state.view==='grid'}">${ic('grid',16)}</button><button data-action="view" data-view="list" class="${state.view==='list'?'selected':''}" aria-label="${tr('List view')}" aria-pressed="${state.view==='list'}">${ic('list',16)}</button></div></div></div>
  <div id="active-filters" class="active-filters" aria-live="polite">${activeFilterSummary()}</div><div id="library-area" class="virtual-area">${state.games.length?'<div id="virtual-games"></div>':emptyState(t(state.route==='favorites'?'No favorites yet':state.route==='recent'?'No games played yet':'No games yet'),t(state.route==='favorites'?'Mark games with the heart icon to see them here.':state.route==='recent'?'Launch a game and it will appear here.':'Scan your installed launchers or add a game manually.'))}</div><div id="bulk-dock-slot">${bulkActionDock()}</div></section>`;
 }
-let virtualRangeKey=null,virtualGamesRef=null,virtualRunningRef=null,virtualItems=new Map();
+let virtualRangeKey=null,virtualGamesRef=null,virtualRunningRef=null,virtualItems=new Map(),virtualLayout=null,lastFilterSummaryHtml=null,lastCountLabel=null;
 function captureGameFocus(host){
  const active=document.activeElement;
  if(!active||!host?.contains(active))return null;
@@ -821,39 +844,51 @@ function restoreGameFocus(host,focus){
  const target=item?(focus.openTrigger?item.querySelector('.card-open-trigger,.row-open-trigger,.continue-open-trigger'):[...item.querySelectorAll('[data-action]')].find(node=>node.dataset.action===focus.action))||item.querySelector('.card-open-trigger,.row-open-trigger,.continue-open-trigger,button'):host.querySelector('button');
  if(target&&document.activeElement!==target)target.focus({preventScroll:true});
 }
-function renderVirtual(){
+function renderVirtual({fromScroll=false,targetScrollTop=null}={}){
  if(gameActionsTrigger&&!gameActionsTrigger.isConnected)closeGameActions();
  const host=el('virtual-games');if(!host)return;
  const games=filtered();state.viewGames=games;
- const count=el('game-result-count'),label=`${formatNumber(games.length)} ${t(games.length===1?'game':'games')}`;
- if(count&&count.textContent!==label)count.textContent=label;
- const summary=el('active-filters'),filterSummary=activeFilterSummary();if(summary&&summary.innerHTML!==filterSummary)summary.innerHTML=filterSummary;
- const focus=captureGameFocus(host);
+ if(!fromScroll){
+  const count=el('game-result-count'),label=`${formatNumber(games.length)} ${t(games.length===1?'game':'games')}`;
+  if(count&&lastCountLabel!==label){count.textContent=label;lastCountLabel=label;}
+  const summary=el('active-filters'),filterSummary=activeFilterSummary();
+  if(summary&&lastFilterSummaryHtml!==filterSummary){summary.innerHTML=filterSummary;lastFilterSummaryHtml=filterSummary;virtualLayout=null;}
+ }
  if(!games.length){
   if(virtualRangeKey==='empty'&&virtualGamesRef===games)return;
+  const focus=captureGameFocus(host);
   virtualRangeKey='empty';virtualGamesRef=games;virtualItems=new Map();
   host.innerHTML=emptyState(t(state.query?'No matching games':state.route==='favorites'?'No favorites yet':state.route==='recent'?'No games played yet':'Nothing here yet'),t(state.query?'Try another search or clear filters.':state.route==='favorites'?'Mark games with the heart icon to see them here.':state.route==='recent'?'Launch a game and it will appear here.':'Try changing the platform or tag filters.'),(state.query||state.filter!=='all'||state.status!=='all'||state.collection!=='all'||state.playtime!=='all'||state.showHidden||state.tag!=='all'||state.genre!=='all')?`<button class="secondary-btn" data-action="clear-filters">${tr('Clear filters')}</button>`:`<button class="secondary-btn" data-action="navigate" data-route="library">${tr('Browse library')} ${ic('arrow',15)}</button>`);
   restoreGameFocus(host,focus);return;
  }
  const scroll=el('main-scroll');if(!scroll)return;
  const view=state.route==='home'?'grid':state.view;
- const isGrid=view==='grid',layout=getComputedStyle(host);
- const gap=parseFloat(layout.getPropertyValue(isGrid?'--grid-gap':'--list-gap'))||0;
- const minimum=parseFloat(layout.getPropertyValue('--card-min'));
- const cols=isGrid?Math.max(1,Math.floor((host.clientWidth+gap)/(minimum+gap))):1;
- const width=(host.clientWidth-gap*(cols-1))/cols;
- // Chromium lays out grid tracks at 1/64 CSS-pixel precision. Use the same
- // quantization for spacers so fractional cover widths cannot accumulate drift.
- const rowHeight=Math.floor((isGrid?width*1.5+parseFloat(layout.getPropertyValue('--card-label-height'))+gap:parseFloat(layout.getPropertyValue('--list-row-height'))+gap)*64)/64;
- const listTop=host.getBoundingClientRect().top-scroll.getBoundingClientRect().top+scroll.scrollTop;
- const totalRows=Math.ceil(games.length/cols),visible=Math.ceil(scroll.clientHeight/rowHeight)+7;
- let first=Math.min(Math.max(0,totalRows-visible),Math.max(0,Math.floor(Math.max(0,scroll.scrollTop-listTop)/rowHeight)-3));
+ const density=document.body.dataset.density||'comfortable';
+ let layoutInfo=fromScroll&&virtualLayout&&virtualLayout.view===view&&virtualLayout.density===density&&virtualLayout.route===state.route?virtualLayout:null;
+ if(!layoutInfo){
+  const isGrid=view==='grid',layout=getComputedStyle(host);
+  const gap=parseFloat(layout.getPropertyValue(isGrid?'--grid-gap':'--list-gap'))||0;
+  const minimum=parseFloat(layout.getPropertyValue('--card-min'));
+  const cols=isGrid?Math.max(1,Math.floor((host.clientWidth+gap)/(minimum+gap))):1;
+  const width=(host.clientWidth-gap*(cols-1))/cols;
+  // Chromium lays out grid tracks at 1/64 CSS-pixel precision. Use the same
+  // quantization for spacers so fractional cover widths cannot accumulate drift.
+  const rowHeight=Math.floor((isGrid?width*1.5+parseFloat(layout.getPropertyValue('--card-label-height'))+gap:parseFloat(layout.getPropertyValue('--list-row-height'))+gap)*64)/64;
+  const listTop=host.getBoundingClientRect().top-scroll.getBoundingClientRect().top+scroll.scrollTop;
+  layoutInfo={view,density,route:state.route,isGrid,gap,cols,rowHeight,listTop,viewHeight:scroll.clientHeight};
+  virtualLayout=layoutInfo;
+ }
+ const {isGrid,gap,cols,rowHeight,listTop,viewHeight}=layoutInfo;
+ const effectiveScroll=targetScrollTop!==null?targetScrollTop:scroll.scrollTop;
+ const totalRows=Math.ceil(games.length/cols),visible=Math.ceil(viewHeight/rowHeight)+7;
+ let first=Math.min(Math.max(0,totalRows-visible),Math.max(0,Math.floor(Math.max(0,effectiveScroll-listTop)/rowHeight)-3));
  let extra=0;
  // Chromium serializes CSS lengths using 6 significant digits (%.6g), which can round
  // fractional/large spacer heights by up to 0.5px. Pick a nearby row start with minimal drift.
  while(first>0&&extra<8&&Math.abs(Number((first*rowHeight).toPrecision(6))-first*rowHeight)>rowHeight*0.001){first-=1;extra+=1;}
  const last=Math.min(totalRows,first+visible+extra),key=`${view}:${cols}:${rowHeight}:${first}:${last}:${state.selectMode?1:0}`;
  if(virtualGamesRef===games&&virtualRangeKey===key&&virtualRunningRef===state.runningIds&&!state.selectMode)return;
+ const focus=captureGameFocus(host);
  virtualGamesRef=games;virtualRangeKey=key;virtualRunningRef=state.runningIds;
  let container=host.querySelector('[data-virtual-items]');
  if(!container||container.dataset.view!==view){
@@ -912,16 +947,21 @@ function settingsView(){const s=state.settings,folders=s.libraryFolders||[];retu
  ${autoBackupRows(s)}</div>
  </div></div></section>`;
 }
-function renderShell(){el('app').innerHTML=`<div class="app-shell"><div id="side-slot">${sidebar()}</div><div class="workspace"><div id="top-slot">${topbar()}</div><main class="content-scroll" id="main-scroll" tabindex="-1"><div id="page-slot"></div></main></div></div>`;el('main-scroll').addEventListener('scroll',()=>{if(el('virtual-games')&&!scrollFrame){scrollFrame=requestAnimationFrame(()=>{scrollFrame=null;renderVirtual()})}},{passive:true});renderPage()}
+function renderShell(){el('app').innerHTML=`<div class="app-shell"><div id="side-slot">${sidebar()}</div><div class="workspace"><div id="top-slot">${topbar()}</div><main class="content-scroll" id="main-scroll" tabindex="-1"><div id="page-slot"></div></main></div></div>`;el('main-scroll').addEventListener('scroll',()=>{if(el('virtual-games')&&!scrollFrame){scrollFrame=requestAnimationFrame(()=>{scrollFrame=null;renderVirtual({fromScroll:true})})}},{passive:true});renderPage()}
 let scrollFrame=null,previousRenderedRoute=null;
 function renderPage({keepScroll=false}={}){hideStatisticsTooltip();closeGameActions();const slot=el('page-slot'),scroller=el('main-scroll');if(!slot)return;const old=keepScroll?scroller.scrollTop:0;
- virtualRangeKey=null;virtualGamesRef=null;virtualRunningRef=null;virtualItems=new Map();
+ virtualRangeKey=null;virtualGamesRef=null;virtualRunningRef=null;virtualItems=new Map();virtualLayout=null;lastFilterSummaryHtml=null;lastCountLabel=null;
  slot.innerHTML=state.route==='home'?home():state.route==='settings'?settingsView():state.route==='statistics'?statisticsView():libraryView();
  if(previousRenderedRoute!==state.route)slot.firstElementChild?.classList.add('page-enter');
  previousRenderedRoute=state.route;
- scroller.scrollTop=0;
- renderVirtual();
- if(old){scroller.scrollTop=old;renderVirtual();}
+ if(old){
+  renderVirtual({targetScrollTop:old});
+  scroller.scrollTop=old;
+  if(Math.abs(scroller.scrollTop-old)>1)renderVirtual();
+ }else{
+  scroller.scrollTop=0;
+  renderVirtual();
+ }
  syncActivity();}
 function refreshNavigation(keepScroll=false){el('side-slot').innerHTML=sidebar();el('top-slot').innerHTML=topbar();renderPage({keepScroll});}
 function navigate(route,collectionId='all'){if(!['home','library','favorites','recent','statistics','settings'].includes(route))return;state.route=route;state.query='';state.filter='all';state.status='all';state.collection=route==='library'?collectionId:'all';state.playtime='all';state.showHidden=false;state.selectMode=false;state.selectedGames.clear();state.lastSelectedId=null;state.tag='all';state.genre='all';refreshNavigation();if(route==='statistics')void loadStatistics();}
@@ -1163,7 +1203,7 @@ function openGameActions(trigger,point=null){
  menu.querySelector('[role=menuitem],[role=menuitemradio]')?.focus({preventScroll:true});
 }
 function openModal(type,meta={}){hideStatisticsTooltip();pauseDesktopPadEntry();closeGameActions();if(!state.modal){modalReturnFocus=document.activeElement;modalReturnFocusAction=modalReturnFocus?.dataset.action?{action:modalReturnFocus.dataset.action,id:modalReturnFocus.dataset.id,kind:['card-open-trigger','row-open-trigger','continue-open-trigger','game-menu','hero-detail'].find(name=>modalReturnFocus.classList.contains(name))}:null;}state.modal={type,...meta};renderModal()}
-const WHATS_NEW_VERSION='0.7.0';
+const WHATS_NEW_VERSION='0.7.1';
 const WHATS_NEW_KEY='orbit.whatsNew.lastAcknowledgedVersion';
 let whatsNewPending=false;
 function markWhatsNewSeen(){
@@ -1187,9 +1227,11 @@ function whatsNewDialog(){
  const points=(items)=>items.map(item=>`<li>${tr(item)}</li>`).join('');
  return `<div class="dialog-scrim" data-action="scrim"><section class="dialog wide whats-new-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="whats-new-intro">
  <div class="whats-new-header"><span class="whats-new-eyebrow">${ic('sparkles',15)} ORBIT · v${WHATS_NEW_VERSION}</span><button class="ghost-btn whats-new-close" data-action="close-modal" aria-label="${tr('Close release notes')}">${ic('close',20)}</button>
- <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.7.0')}</p></div>
+ <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.7.1')}</p></div>
  <div class="whats-new-content">
- <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.7.0 — New')}</span><h3>${tr('More stores, accurate playtime and automatic backups')}</h3></div>
+ <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.7.1 — New')}</span><h3>${tr('Faster library, cached thumbnails and cleaner Playing state')}</h3></div>
+ <ul>${points(['Poster covers now load asynchronously with browser caching and display-sized thumbnails for smoother scrolling and lower memory use.','Faster game sorting, filtering, storefront discovery, online cover lookups and SQLite storage.','Fixed the poster card Playing and Starting button icon and status styling while a game is running.'])}</ul></section>
+ <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.7.0</span><h3>${tr('More stores, accurate playtime and automatic backups')}</h3></div>
  <ul>${points(['Choose which processes count as playing a game, so games started through another launcher or a mod manager track playtime correctly.','Scan now also finds games from the EA app, Ubisoft Connect, Amazon Games and itch.io.','Automatic backups save your library to a folder you choose, daily or weekly, and keep the newest copies.','Orbit stays readable with Windows High Contrast themes.'])}</ul></section>
  <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.6.3</span><h3>${tr('A clearer Overview')}</h3></div>
  <ul>${points(['Recently played games now show Today, Yesterday or how many days ago, instead of a full date.','The Overview shows Playing now while the featured game is running, and its details fit on one line.','Continue playing cards show the game’s banner art behind its details.','The installer is about 0.4 MB smaller.'])}</ul></section>
@@ -2487,7 +2529,7 @@ document.addEventListener('scroll',event=>{
  if(!gameActionsAnchor||Math.abs(currentScroll-gameActionsAnchor.scrollTop)>2||Math.abs(rect.x-gameActionsAnchor.x)>6||Math.abs(rect.y-gameActionsAnchor.y)>6)closeGameActions();
 },true);
 window.addEventListener('blur',hideStatisticsTooltip);
-window.addEventListener('resize',()=>{hideStatisticsTooltip();closeGameActions();});
+window.addEventListener('resize',()=>{hideStatisticsTooltip();closeGameActions();virtualLayout=null;renderVirtual();});
 // A wide header/banner is not a portrait cover. Let the icon or gradient
 // show until the user requests a proper portrait via Repair library covers.
 function ensureImageFallback(img){
@@ -2516,7 +2558,6 @@ document.addEventListener('load',event=>checkCoverAspect(event.target),true);
 document.addEventListener('error',event=>{
   if(event.target instanceof HTMLImageElement){event.target.classList.add('bad-aspect');ensureImageFallback(event.target);}
 },true);
-window.addEventListener('resize',()=>renderVirtual());
 window.matchMedia?.('(prefers-color-scheme:light)')?.addEventListener('change',()=>{if(state.settings?.theme==='system')setupTheme()});
 async function boot(){try{
  if(!window.orbit)throw Error('Desktop integration is unavailable. Start Orbit using the desktop application.');

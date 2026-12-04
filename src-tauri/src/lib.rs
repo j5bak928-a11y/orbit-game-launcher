@@ -2415,6 +2415,104 @@ mod playtime_persistence_tests {
         assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn artwork_thumbnail_caches_downscaled_poster_outside_artwork_dir() {
+        let dir = std::env::temp_dir().join(format!("orbit-thumb-art-{}", uuid::Uuid::new_v4()));
+        let artwork_dir = dir.join("artwork");
+        let thumb_dir = dir.join("artwork-thumbs");
+        std::fs::create_dir_all(&artwork_dir).unwrap();
+
+        let token = "01234567-89ab-cdef-0123-456789abcdef.png";
+        let mut raw_png = Vec::new();
+        let mut seed = 0x9e37_79b9u32;
+        let canvas = image::RgbImage::from_fn(1000, 1500, |_x, _y| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
+        });
+        image::DynamicImage::ImageRgb8(canvas)
+            .write_to(
+                &mut std::io::Cursor::new(&mut raw_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        // Ensure fixture exceeds the 120 KiB inline threshold so downscaling runs.
+        assert!(raw_png.len() > 120 * 1024);
+        std::fs::write(artwork_dir.join(token), &raw_png).unwrap();
+
+        let (thumb_bytes, mime) =
+            load_artwork_response(&artwork_dir, &thumb_dir, true, token).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert!(thumb_bytes.len() < raw_png.len());
+        let (tw, th) = image::ImageReader::new(std::io::Cursor::new(&thumb_bytes))
+            .with_guessed_format()
+            .unwrap()
+            .into_dimensions()
+            .unwrap();
+        assert!(tw <= 420 && th <= 630);
+        assert_eq!(tw * 3, th * 2);
+
+        // Cached file lives strictly in thumb_dir, never inside artwork_dir.
+        assert_eq!(std::fs::read_dir(&artwork_dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&thumb_dir).unwrap().count(), 1);
+
+        let (cached_bytes, cached_mime) =
+            load_artwork_response(&artwork_dir, &thumb_dir, true, token).unwrap();
+        assert_eq!(cached_mime, "image/jpeg");
+        assert_eq!(cached_bytes, thumb_bytes);
+
+        // Removing the original prevents serving a stale thumbnail.
+        std::fs::remove_file(artwork_dir.join(token)).unwrap();
+        assert!(load_artwork_response(&artwork_dir, &thumb_dir, true, token).is_none());
+
+        // Path traversal is rejected.
+        assert!(load_artwork_response(&artwork_dir, &thumb_dir, true, "../outside.png").is_none());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn small_artwork_skips_thumbnail_encoding_and_scheme_parser_handles_hosts() {
+        assert_eq!(
+            parse_artwork_target(Some("orbit-art.localhost"), "/thumb/abc.jpg"),
+            (true, "abc.jpg")
+        );
+        assert_eq!(
+            parse_artwork_target(Some("thumb"), "/abc.jpg"),
+            (true, "abc.jpg")
+        );
+        assert_eq!(
+            parse_artwork_target(Some("orbit-art.localhost"), "/file/abc.jpg"),
+            (false, "abc.jpg")
+        );
+        assert_eq!(
+            parse_artwork_target(Some("file"), "/abc.jpg"),
+            (false, "abc.jpg")
+        );
+
+        let dir = std::env::temp_dir().join(format!("orbit-thumb-small-{}", uuid::Uuid::new_v4()));
+        let artwork_dir = dir.join("artwork");
+        let thumb_dir = dir.join("artwork-thumbs");
+        std::fs::create_dir_all(&artwork_dir).unwrap();
+        let token = "fedcba98-7654-3210-fedc-ba9876543210.png";
+        let mut small_png = Vec::new();
+        image::DynamicImage::new_rgb8(200, 300)
+            .write_to(
+                &mut std::io::Cursor::new(&mut small_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        std::fs::write(artwork_dir.join(token), &small_png).unwrap();
+
+        let (served, mime) = load_artwork_response(&artwork_dir, &thumb_dir, true, token).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(served, small_png);
+        assert!(!thumb_dir.exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 fn art_mime_type(name: &str) -> &'static str {
@@ -2431,9 +2529,174 @@ fn art_mime_type(name: &str) -> &'static str {
     }
 }
 
+fn parse_artwork_target<'a>(host: Option<&'a str>, path: &'a str) -> (bool, &'a str) {
+    let trimmed = path.trim_start_matches('/');
+    if host == Some("thumb") {
+        return (true, trimmed);
+    }
+    if let Some(name) = trimmed.strip_prefix("thumb/") {
+        return (true, name);
+    }
+    (false, trimmed.strip_prefix("file/").unwrap_or(trimmed))
+}
+
+fn read_cached_thumbnail(stem: &str, thumb_dir: &Path) -> Option<(Vec<u8>, &'static str)> {
+    const MAX_THUMB_BYTES: u64 = 2 * 1024 * 1024;
+    for (ext, mime) in [("jpg", "image/jpeg"), ("png", "image/png")] {
+        let candidate = thumb_dir.join(format!("{stem}.{ext}"));
+        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_THUMB_BYTES {
+            continue;
+        }
+        if let Ok(bytes) = files::read_regular_bounded(&candidate, MAX_THUMB_BYTES) {
+            if !bytes.is_empty() {
+                return Some((bytes, mime));
+            }
+        }
+    }
+    None
+}
+
+fn cache_thumbnail_bytes(thumb_dir: &Path, stem: &str, ext: &str, bytes: &[u8]) {
+    if std::fs::create_dir_all(thumb_dir).is_err() {
+        return;
+    }
+    let dest = thumb_dir.join(format!("{stem}.{ext}"));
+    let tmp = thumb_dir.join(format!(".orbit-thumb-{}.tmp", uuid::Uuid::new_v4()));
+    let wrote = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        Ok(())
+    })();
+    if wrote.is_ok() {
+        match std::fs::hard_link(&tmp, &dest) {
+            Ok(()) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&dest)
+                {
+                    use std::io::Write;
+                    if file.write_all(bytes).is_err() {
+                        let _ = std::fs::remove_file(&dest);
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+fn load_or_build_thumbnail(
+    source_path: &Path,
+    source_len: u64,
+    name: &str,
+    thumb_dir: &Path,
+) -> Option<(Vec<u8>, &'static str)> {
+    const INLINE_THRESHOLD: u64 = 120 * 1024;
+    const MAX_ART_BYTES: u64 = 15 * 1024 * 1024;
+    const MAX_DIM: u32 = 8192;
+    const MAX_PIXELS: u64 = 33_554_432;
+    const THUMB_W: u32 = 420;
+    const THUMB_H: u32 = 630;
+
+    if source_len <= INLINE_THRESHOLD {
+        let bytes = files::read_regular_bounded(source_path, MAX_ART_BYTES).ok()?;
+        return Some((bytes, art_mime_type(name)));
+    }
+    let stem = Path::new(name).file_stem()?.to_str()?;
+    if let Some(cached) = read_cached_thumbnail(stem, thumb_dir) {
+        return Some(cached);
+    }
+    let bytes = files::read_regular_bounded(source_path, MAX_ART_BYTES).ok()?;
+    let Ok(dims_reader) =
+        image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()
+    else {
+        return Some((bytes, art_mime_type(name)));
+    };
+    let Ok((w, h)) = dims_reader.into_dimensions() else {
+        return Some((bytes, art_mime_type(name)));
+    };
+    if (w <= THUMB_W && h <= THUMB_H)
+        || w == 0
+        || h == 0
+        || w > MAX_DIM
+        || h > MAX_DIM
+        || (w as u64) * (h as u64) > MAX_PIXELS
+    {
+        return Some((bytes, art_mime_type(name)));
+    }
+    let Ok(decode_reader) =
+        image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()
+    else {
+        return Some((bytes, art_mime_type(name)));
+    };
+    let Ok(decoded) = decode_reader.decode() else {
+        return Some((bytes, art_mime_type(name)));
+    };
+    let resized = decoded.resize(THUMB_W, THUMB_H, image::imageops::FilterType::Triangle);
+    let mut out = Vec::new();
+    let (ext, mime) = if !resized.color().has_alpha() {
+        let rgb = resized.to_rgb8();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+        if encoder.encode_image(&rgb).is_err() {
+            return Some((bytes, art_mime_type(name)));
+        }
+        ("jpg", "image/jpeg")
+    } else {
+        if resized
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .is_err()
+        {
+            return Some((bytes, art_mime_type(name)));
+        }
+        ("png", "image/png")
+    };
+    if out.is_empty() || out.len() >= bytes.len() {
+        return Some((bytes, art_mime_type(name)));
+    }
+    cache_thumbnail_bytes(thumb_dir, stem, ext, &out);
+    Some((out, mime))
+}
+
+fn load_artwork_response(
+    artwork_dir: &Path,
+    thumb_dir: &Path,
+    is_thumb: bool,
+    name: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    if !valid_art_name(name) {
+        return None;
+    }
+    let full = artwork_dir.join(name);
+    let meta = std::fs::symlink_metadata(&full).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    if is_thumb {
+        load_or_build_thumbnail(&full, meta.len(), name, thumb_dir)
+    } else {
+        let bytes = files::read_regular_bounded(&full, 15 * 1024 * 1024).ok()?;
+        Some((bytes, art_mime_type(name)))
+    }
+}
+
 pub fn run() {
-    let scheme_dir = Arc::new(Mutex::new(None::<PathBuf>));
-    let scheme_handler = scheme_dir.clone();
+    let scheme_dirs = Arc::new(Mutex::new(None::<(PathBuf, PathBuf)>));
+    let scheme_handler = scheme_dirs.clone();
     let last_fullscreen = Arc::new(Mutex::new(None::<bool>));
     let was_minimized = Arc::new(Mutex::new(false));
     tauri::Builder::default()
@@ -2514,42 +2777,45 @@ pub fn run() {
                 }
             }
         })
-        .register_uri_scheme_protocol("orbit-art", move |_context, request| {
-            let path = request.uri().path().trim_start_matches('/');
-            let name = path.strip_prefix("file/").unwrap_or(path);
-            let response = (|| {
-                if !valid_art_name(name) {
-                    return None;
-                }
-                let dir = scheme_handler.lock().ok()?.clone()?;
-                let full = dir.join(name);
-                if !std::fs::symlink_metadata(&full).ok()?.file_type().is_file() {
-                    return None;
-                }
-                let data = files::read_regular_bounded(&full, 15 * 1024 * 1024).ok()?;
-                Some((data, art_mime_type(name)))
-            })();
-            match response {
-                Some((bytes, mime)) => tauri::http::Response::builder()
-                    .status(200)
-                    .header("Content-Type", mime)
-                    .header("X-Content-Type-Options", "nosniff")
-                    .body(bytes)
-                    .unwrap(),
-                None => tauri::http::Response::builder()
-                    .status(404)
-                    .body(Vec::new())
-                    .unwrap(),
-            }
-        })
+        .register_asynchronous_uri_scheme_protocol(
+            "orbit-art",
+            move |_context, request, responder| {
+                let (is_thumb, raw_name) =
+                    parse_artwork_target(request.uri().host(), request.uri().path());
+                let name = raw_name.to_owned();
+                let dirs = scheme_handler.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let response = (|| {
+                        let (artwork_dir, thumb_dir) = dirs.lock().ok()?.clone()?;
+                        load_artwork_response(&artwork_dir, &thumb_dir, is_thumb, &name)
+                    })();
+                    let built = match response {
+                        Some((bytes, mime)) => tauri::http::Response::builder()
+                            .status(200)
+                            .header("Content-Type", mime)
+                            .header("X-Content-Type-Options", "nosniff")
+                            .header("Cache-Control", "public, max-age=31536000, immutable")
+                            .body(bytes)
+                            .unwrap(),
+                        None => tauri::http::Response::builder()
+                            .status(404)
+                            .header("Cache-Control", "no-store")
+                            .body(Vec::new())
+                            .unwrap(),
+                    };
+                    responder.respond(built);
+                });
+            },
+        )
         .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
             import_legacy_library(&data_dir).map_err(std::io::Error::other)?;
             std::fs::create_dir_all(&data_dir)?;
             snapshot_rust_library_before_upgrade(&data_dir).map_err(std::io::Error::other)?;
             let artwork_dir = data_dir.join("artwork");
+            let thumb_dir = data_dir.join("artwork-thumbs");
             std::fs::create_dir_all(&artwork_dir)?;
-            *scheme_dir.lock().unwrap() = Some(artwork_dir.clone());
+            *scheme_dirs.lock().unwrap() = Some((artwork_dir.clone(), thumb_dir));
             let mut db = LibraryDatabase::open(data_dir.join("library.sqlite"))
                 .map_err(std::io::Error::other)?;
             db.recover_interrupted_sessions()

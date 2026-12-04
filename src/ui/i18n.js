@@ -1037,6 +1037,12 @@
     ["Updated the bundled SQLite engine and other components to resolve known security advisories.", "De meegeleverde SQLite-engine en andere onderdelen zijn bijgewerkt om bekende beveiligingsadviezen op te lossen.", "Die mitgelieferte SQLite-Engine und weitere Komponenten wurden aktualisiert, um bekannte Sicherheitshinweise zu beheben.", "Mise à jour du moteur SQLite intégré et d’autres composants pour corriger des avis de sécurité connus.", "Se han actualizado el motor SQLite incluido y otros componentes para resolver avisos de seguridad conocidos."],
     ["Interactive hover details on Gaming statistics", "Interactieve hoverdetails bij Gamestatistieken", "Interaktive Hover-Details in den Spielstatistiken", "Détails interactifs au survol dans les statistiques de jeu", "Detalles interactivos al pasar el cursor en las estadísticas de juego"],
     ["Hover or focus any bar in the 30-day chart, square in the 12-month activity heatmap, playtime breakdown row, summary metric, or recently played game to inspect exact playtime, sessions, daily averages, share percentages, and top games immediately.", "Beweeg over of focus een balk in het 30-dagenoverzicht, een vakje in de 12-maandenheatmap, een rij in de speeltijdverdeling, een samenvattingskaart of een recent gespeelde game om direct exacte speeltijd, sessies, daggemiddelden, percentages en topgames te bekijken.", "Fahre mit der Maus über einen Balken im 30-Tage-Diagramm, ein Feld in der 12-Monats-Heatmap, eine Zeile der Spielzeitaufschlüsselung, eine Übersichtskachel oder ein kürzlich gespieltes Spiel, um sofort exakte Spielzeit, Sitzungen, Tagesdurchschnitte, Anteile und Top-Spiele zu sehen.", "Survolez ou sélectionnez au clavier n’importe quelle barre du graphique sur 30 jours, case de la carte thermique sur 12 mois, ligne de répartition, statistique clé ou jeu récent pour afficher immédiatement le temps exact, les sessions, les moyennes quotidiennes, la part et les jeux principaux.", "Pasa el cursor o enfoca cualquier barra del gráfico de 30 días, casilla del mapa de actividad de 12 meses, fila de desglose, métrica resumen o juego reciente para ver al instante el tiempo exacto, las sesiones, los promedios diarios, el porcentaje y los juegos principales."],
+    ["Highlights from 0.2.7 through 0.7.1", "Hoogtepunten van 0.2.7 tot en met 0.7.1", "Highlights von 0.2.7 bis 0.7.1", "Points forts de 0.2.7 à 0.7.1", "Novedades destacadas de 0.2.7 a 0.7.1"],
+    ["0.7.1 — New", "0.7.1 — Nieuw", "0.7.1 — Neu", "0.7.1 — Nouveau", "0.7.1 — Nuevo"],
+    ["Faster library, cached thumbnails and cleaner Playing state", "Snellere bibliotheek, gecachte miniaturen en nettere status tijdens spelen", "Schnellere Bibliothek, zwischengespeicherte Vorschaubilder und sauberer Spielstatus", "Bibliothèque plus rapide, miniatures en cache et état En cours plus net", "Biblioteca más rápida, miniaturas en caché y estado Jugando más limpio"],
+    ["Poster covers now load asynchronously with browser caching and display-sized thumbnails for smoother scrolling and lower memory use.", "Postercovers laden nu asynchroon met browsercaching en miniaturen op weergaveformaat voor soepeler scrollen en lager geheugengebruik.", "Postercover werden jetzt asynchron mit Browser-Caching und Vorschaubildern in Anzeigegröße geladen – für flüssigeres Scrollen und weniger Speicherverbrauch.", "Les jaquettes s’affichent désormais de manière asynchrone avec mise en cache du navigateur et miniatures à la taille d’affichage pour un défilement plus fluide et moins de mémoire utilisée.", "Las carátulas ahora se cargan de forma asíncrona con caché del navegador y miniaturas al tamaño de pantalla para un desplazamiento más fluido y menor uso de memoria."],
+    ["Faster game sorting, filtering, storefront discovery, online cover lookups and SQLite storage.", "Sneller sorteren en filteren van games, winkeldetectie, online covers zoeken en SQLite-opslag.", "Schnelleres Sortieren und Filtern von Spielen, Store-Erkennung, Online-Coversuche und SQLite-Speicherung.", "Tri et filtrage des jeux, détection des boutiques, recherche de jaquettes en ligne et stockage SQLite plus rapides.", "Ordenación y filtrado de juegos, detección de tiendas, búsqueda de carátulas en línea y almacenamiento SQLite más rápidos."],
+    ["Fixed the poster card Playing and Starting button icon and status styling while a game is running.", "Het pictogram en de stijl van de knoppen Spelen en Starten op posterkaarten tijdens het spelen hersteld.", "Symbol und Darstellung der Schaltflächen Spielen und Wird gestartet auf Posterkarten während des Spielens korrigiert.", "Correction de l’icône et du style des boutons En cours et Démarrage sur les jaquettes lorsqu’un jeu est lancé.", "Corregidos el icono y el estilo del botón Jugando e Iniciando en las tarjetas mientras un juego está en ejecución."],
 ];
 
   const dictionaries = Object.freeze(
@@ -1090,15 +1096,47 @@
         ? String(params[name] ?? "") : token);
   }
 
+  const numberFormatters = Object.create(null);
+  const dateFormatters = Object.create(null);
+  let dateFormatterCount = 0;
+
+  function dateFormatterKey(locale, options) {
+    if (!options || typeof options !== "object") return locale;
+    const keys = Object.keys(options).sort();
+    if (!keys.length) return locale;
+    let key = locale;
+    for (const prop of keys) {
+      const value = options[prop];
+      if (value !== undefined) key += `|${prop}:${value}`;
+    }
+    return key;
+  }
+
   function formatDate(value, options = {}) {
     if (value === null || value === undefined || value === "") return "";
     const date = value instanceof Date ? value : new Date(value);
     if (!Number.isFinite(date.getTime())) return "";
-    return new Intl.DateTimeFormat(locales[current], options).format(date);
+    const locale = locales[current];
+    const key = dateFormatterKey(locale, options);
+    let formatter = dateFormatters[key];
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale, options);
+      if (dateFormatterCount < 64) {
+        dateFormatters[key] = formatter;
+        dateFormatterCount++;
+      }
+    }
+    return formatter.format(date);
   }
 
   function formatNumber(value) {
-    return new Intl.NumberFormat(locales[current]).format(value);
+    const locale = locales[current];
+    let formatter = numberFormatters[locale];
+    if (!formatter) {
+      formatter = new Intl.NumberFormat(locale);
+      numberFormatters[locale] = formatter;
+    }
+    return formatter.format(value);
   }
 
   applyLanguage(preference);

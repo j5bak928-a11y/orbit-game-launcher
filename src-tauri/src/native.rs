@@ -3434,6 +3434,85 @@ fn append_discovered_game(
 
 /// Store metadata and only explicitly configured library folders are scanned.
 pub fn discover_games(settings: &Value) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    enum DiscoverTask<'a> {
+        Provider(&'static str, fn() -> (Vec<Value>, Vec<String>)),
+        Xbox(&'a Value),
+        Folder(PathBuf),
+    }
+
+    let mut roots = Vec::new();
+    if let Some(folders) = settings.get("libraryFolders").and_then(Value::as_array) {
+        if folders.len() > 60 {
+            return Err("Too many library folders (maximum 60).".into());
+        }
+        for path in folders {
+            if let Some(path) = path.as_str() {
+                if safe_text(path, 4_000) {
+                    add_root(&mut roots, PathBuf::from(path));
+                }
+            }
+        }
+    }
+
+    let mut tasks = Vec::with_capacity(9 + roots.len());
+    for (provider, discover) in [
+        ("steam", discover_steam as fn() -> (Vec<Value>, Vec<String>)),
+        ("epic", discover_epic),
+        ("gog", discover_gog),
+        ("battlenet", discover_battlenet),
+        ("ea", discover_ea),
+        ("ubisoft", discover_ubisoft),
+        ("amazon", discover_amazon),
+        ("itch", discover_itch),
+    ] {
+        tasks.push(DiscoverTask::Provider(provider, discover));
+    }
+    tasks.push(DiscoverTask::Xbox(settings));
+    for root in roots {
+        tasks.push(DiscoverTask::Folder(root));
+    }
+
+    let slots: Vec<Mutex<Option<(&'static str, Option<PathBuf>, Vec<Value>, Vec<String>, u128)>>> =
+        (0..tasks.len()).map(|_| Mutex::new(None)).collect();
+    let next_index = AtomicUsize::new(0);
+    let workers = tasks.len().min(4).max(1);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                let Some(task) = tasks.get(idx) else {
+                    break;
+                };
+                let tick = Instant::now();
+                let (provider, folder_path, games, notes) = match task {
+                    DiscoverTask::Provider(provider, discover) => {
+                        let (games, notes) = discover();
+                        (*provider, None, games, notes)
+                    }
+                    DiscoverTask::Xbox(settings) => {
+                        let (games, notes) = discover_xbox(settings);
+                        ("xbox", None, games, notes)
+                    }
+                    DiscoverTask::Folder(root) => {
+                        let (games, notes) = scan_folder(root, MAX_ENTRIES, 5);
+                        ("folder", Some(root.clone()), games, notes)
+                    }
+                };
+                if let Ok(mut guard) = slots[idx].lock() {
+                    *guard = Some((
+                        provider,
+                        folder_path,
+                        games,
+                        notes,
+                        tick.elapsed().as_millis(),
+                    ));
+                }
+            });
+        }
+    });
+
     let mut all = Vec::new();
     let mut warnings = Vec::new();
     let mut diagnostics = Vec::new();
@@ -3458,46 +3537,13 @@ pub fn discover_games(settings: &Value) -> Result<Value, String> {
         }
         diagnostics.push(diag);
     };
-    for (provider, discover) in [
-        ("steam", discover_steam as fn() -> (Vec<Value>, Vec<String>)),
-        ("epic", discover_epic),
-        ("gog", discover_gog),
-        ("battlenet", discover_battlenet),
-        ("ea", discover_ea),
-        ("ubisoft", discover_ubisoft),
-        ("amazon", discover_amazon),
-        ("itch", discover_itch),
-    ] {
-        let tick = Instant::now();
-        let (games, notes) = discover();
-        append(provider, None, games, notes, tick.elapsed().as_millis());
-    }
-    let tick = Instant::now();
-    let (games, notes) = discover_xbox(settings);
-    append("xbox", None, games, notes, tick.elapsed().as_millis());
-    let mut roots = Vec::new();
-    if let Some(folders) = settings.get("libraryFolders").and_then(Value::as_array) {
-        if folders.len() > 60 {
-            return Err("Too many library folders (maximum 60).".into());
-        }
-        for path in folders {
-            if let Some(path) = path.as_str() {
-                if safe_text(path, 4_000) {
-                    add_root(&mut roots, PathBuf::from(path));
-                }
+
+    for slot in slots {
+        if let Ok(mut guard) = slot.lock() {
+            if let Some((provider, path, games, notes, ms)) = guard.take() {
+                append(provider, path.as_deref(), games, notes, ms);
             }
         }
-    }
-    for root in roots {
-        let tick = Instant::now();
-        let (games, notes) = scan_folder(&root, MAX_ENTRIES, 5);
-        append(
-            "folder",
-            Some(&root),
-            games,
-            notes,
-            tick.elapsed().as_millis(),
-        );
     }
     Ok(json!({"games":all,"warnings":warnings,"diagnostics":diagnostics}))
 }

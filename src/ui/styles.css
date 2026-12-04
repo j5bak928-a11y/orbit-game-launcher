@@ -747,6 +747,8 @@ body[data-game-active=true] .home-page .continue-card:hover{transform:none}
   opacity:0;transform:translateY(5px);
   transition:opacity .16s ease,background-color .16s ease,transform .16s ease;
 }
+.game-card.poster-card .cover-play.launch-running{background:rgba(16,20,24,.9);border:1px solid rgba(52,211,153,.45);color:#e6fff3;cursor:default}
+.game-card.poster-card .cover-play.launch-pending{background:rgba(16,17,24,.9);border:1px solid rgba(var(--accent-rgb),.55);color:#f3f1ff;cursor:wait}
 .game-card.poster-card .cover-play:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 87%,white);filter:none}
 #app .game-card.poster-card .cover-play svg{fill:var(--accent-ink);stroke-width:1.7}
 .game-card.poster-card:is(:hover,:focus-within,:focus-visible) .favorite-float,
@@ -1582,6 +1584,8 @@ body[data-theme=light] .statistics-tooltip{box-shadow:0 14px 32px rgba(20,24,40,
 }
 body[data-reduce-motion=true] .heatmap-cell:not(.is-pad):hover,
 body[data-reduce-motion=true] .heatmap-cell:not(.is-pad).is-stat-active{transform:none}
+#app .game-card.poster-card .cover-play.launch-running svg{fill:none;stroke:#34d399;stroke-width:2.2}
+#app .game-card.poster-card .cover-play.launch-pending svg{fill:none;stroke:var(--accent);stroke-width:2.1}
 
 /* Windows High Contrast (forced colors). The browser drops box-shadows and replaces
    author colors with the user's system colors, which hid focus rings, selected

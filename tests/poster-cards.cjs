@@ -174,6 +174,10 @@ test('poster cards keep the existing Orbit shell and expose working artwork acti
  await card.locator('.cover-play').click();
  await page.waitForFunction(()=>document.querySelector('.poster-card')?.querySelector('.game-meta')?.textContent.includes('Playing now'));
  assert.equal(await card.locator('.cover-live-badge').count(),1,'live Playing badge renders while game is active');
+ await card.hover();
+ assert.equal(await card.locator('.cover-play.launch-running').count(),1,'poster Play button receives launch-running state');
+ assert.equal(await card.locator('.cover-play.launch-running svg').evaluate(x=>getComputedStyle(x).fill),'none','running checkmark icon uses stroke instead of solid fill');
+ assert.equal(await card.locator('.cover-play.launch-running svg').evaluate(x=>getComputedStyle(x).stroke),'rgb(52, 211, 153)','running checkmark icon renders in emerald stroke');
  assert.equal(await page.locator('[role=dialog]').count(),0,'Play does not open the details dialog');
  await card.locator('.card-open-trigger').focus();await page.keyboard.press('Enter');
  await page.locator('[role=dialog]').waitFor();

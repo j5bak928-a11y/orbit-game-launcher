@@ -24,9 +24,19 @@
 	const formatDate = (value) =>
 		window.OrbitI18n?.formatDate?.(value) ??
 		new Date(value).toLocaleDateString();
+	const nameCollator =
+		typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+			? new Intl.Collator()
+			: null;
+	const compareNames = (a, b) =>
+		nameCollator ? nameCollator.compare(a, b) : a.localeCompare(b);
 	const art = (token) =>
 		/^[a-f\d-]{36}\.(jpg|jpeg|png|webp)$/.test(token || "")
 			? window.OrbitArtworkUrl?.(token) || `orbit-art://file/${token}`
+			: "";
+	const artThumb = (token) =>
+		/^[a-f\d-]{36}\.(jpg|jpeg|png|webp)$/.test(token || "")
+			? window.OrbitArtworkThumbUrl?.(token) || art(token)
 			: "";
 	const sources = {
 		steam: "Steam",
@@ -800,24 +810,21 @@
 				this.allWithHidden = games
 					.slice()
 					.sort(
-						(a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+						(a, b) => compareNames(a.name, b.name) || compareNames(a.id, b.id),
 					);
 				this.allVisible = this.allWithHidden.filter((game) => !game.hidden);
 				this.hiddenGames = this.allWithHidden.filter((game) => !!game.hidden);
 				this.all = this.allVisible;
 				this.favorites = this.allVisible.filter((game) => game.favorite);
-				this.recent = this.allVisible
-					.filter(
-						(game) =>
-							Number.isFinite(Date.parse(game.last_played_at)) &&
-							Date.parse(game.last_played_at) > 0,
-					)
-					.sort(
-						(a, b) =>
-							Date.parse(b.last_played_at) - Date.parse(a.last_played_at) ||
-							a.name.localeCompare(b.name),
-					)
-					.slice(0, 8);
+				const recentWithTs = [];
+				for (const game of this.allVisible) {
+					const ts = Date.parse(game.last_played_at);
+					if (Number.isFinite(ts) && ts > 0) recentWithTs.push({ game, ts });
+				}
+				recentWithTs.sort(
+					(a, b) => b.ts - a.ts || compareNames(a.game.name, b.game.name),
+				);
+				this.recent = recentWithTs.slice(0, 8).map((entry) => entry.game);
 			}
 			if (this.collectionsRef !== collections) {
 				this.collectionsRef = collections;
@@ -894,28 +901,26 @@
 			if (needle)
 				list = list.filter((game) => this.matchesQuery(game, needle));
 			if (this.sort === "name") return list;
+			if (this.sort === "recent" || this.sort === "added") {
+				const field =
+					this.sort === "recent" ? "last_played_at" : "created_at";
+				const decorated = list.map((game) => ({
+					game,
+					ts: Date.parse(game[field] || 0) || 0,
+				}));
+				decorated.sort(
+					(a, b) => b.ts - a.ts || compareNames(a.game.name, b.game.name),
+				);
+				return decorated.map((entry) => entry.game);
+			}
 			return list.slice().sort((a, b) => {
-				if (this.sort === "recent") {
-					return (
-						(Date.parse(b.last_played_at || 0) || 0) -
-							(Date.parse(a.last_played_at || 0) || 0) ||
-						a.name.localeCompare(b.name)
-					);
-				}
 				if (this.sort === "time") {
 					return (
 						(b.total_play_seconds || 0) - (a.total_play_seconds || 0) ||
-						a.name.localeCompare(b.name)
+						compareNames(a.name, b.name)
 					);
 				}
-				if (this.sort === "added") {
-					return (
-						(Date.parse(b.created_at || 0) || 0) -
-							(Date.parse(a.created_at || 0) || 0) ||
-						a.name.localeCompare(b.name)
-					);
-				}
-				return a.name.localeCompare(b.name);
+				return compareNames(a.name, b.name);
 			});
 		}
 		hasRefinements() {
@@ -958,7 +963,7 @@
 		}
 		artwork(game, variant = "landscape") {
 			const banner = art(game.banner),
-				cover = art(game.cover),
+				cover = artThumb(game.cover),
 				icon = art(game.icon);
 			const portrait = variant === "poster" || variant === true;
 			const image = portrait ? cover || banner : banner || cover;

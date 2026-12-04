@@ -6,14 +6,16 @@
   const {core, event} = window.__TAURI__;
   // Wry/WebView2 registers custom protocols on a local HTTP(S) origin on
   // Windows rather than as a navigable orbit-art: scheme.
-  window.OrbitArtworkUrl = token => {
+  const artworkUrlForKind = (kind, token) => {
     if (!/^[a-f\d-]{36}\.(jpg|jpeg|png|webp)$/.test(token || '')) return null;
     const onWindows = /^Win/i.test(window.navigator?.platform || '') ||
       /Windows/i.test(window.navigator?.userAgent || '');
-    if (!onWindows) return `orbit-art://file/${token}`;
+    if (!onWindows) return `orbit-art://${kind}/${token}`;
     const scheme = window.location?.protocol === 'https:' ? 'https' : 'http';
-    return `${scheme}://orbit-art.localhost/file/${token}`;
+    return `${scheme}://orbit-art.localhost/${kind}/${token}`;
   };
+  window.OrbitArtworkUrl = token => artworkUrlForKind('file', token);
+  window.OrbitArtworkThumbUrl = token => artworkUrlForKind('thumb', token);
   const methods = [
     'bootstrap', 'getWindowState', 'setFullscreen', 'saveControllerReturn', 'librarySnapshot',
     'listGames', 'getStatistics', 'listSessions', 'correctSession', 'runningGames', 'getGame', 'addGame', 'updateGame',

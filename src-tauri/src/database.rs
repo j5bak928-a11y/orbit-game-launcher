@@ -1901,6 +1901,12 @@ impl LibraryDatabase {
             .map_err(error)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(error)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(error)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(error)?;
+        conn.pragma_update(None, "cache_size", -8000)
+            .map_err(error)?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(error)?;
         migrate(&mut conn)?;
@@ -5474,6 +5480,32 @@ mod tests {
                 "CSV export must neutralize spreadsheet formula prefixes"
             );
             assert!(!csv.contains(",=HYPERLINK"));
+        });
+    }
+
+    #[test]
+    fn open_configures_wal_and_performance_pragmas() {
+        with_database(|db, _| {
+            let journal: String = db
+                .conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let synchronous: i64 = db
+                .conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let temp_store: i64 = db
+                .conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            let cache_size: i64 = db
+                .conn
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal.to_ascii_lowercase(), "wal");
+            assert_eq!(synchronous, 1);
+            assert_eq!(temp_store, 2);
+            assert_eq!(cache_size, -8000);
         });
     }
 }

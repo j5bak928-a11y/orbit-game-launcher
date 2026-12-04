@@ -2389,7 +2389,7 @@ pub fn repair_artwork_guarded(
     artwork_dir: &Path,
     online_enabled: bool,
     paused: bool,
-    allowed: &dyn Fn() -> bool,
+    allowed: &(dyn Fn() -> bool + Sync),
 ) -> Result<Value, String> {
     repair_artwork_impl(
         games,
@@ -2408,7 +2408,7 @@ pub fn repair_artwork_guarded_with_key(
     online_enabled: bool,
     paused: bool,
     steamgriddb_key: Option<&str>,
-    allowed: &dyn Fn() -> bool,
+    allowed: &(dyn Fn() -> bool + Sync),
 ) -> Result<Value, String> {
     repair_artwork_impl(
         games,
@@ -2433,7 +2433,7 @@ pub fn repair_artwork_auto_guarded(
     artwork_dir: &Path,
     online_enabled: bool,
     paused: bool,
-    allowed: &dyn Fn() -> bool,
+    allowed: &(dyn Fn() -> bool + Sync),
 ) -> Result<Value, String> {
     repair_artwork_impl(
         games,
@@ -2452,7 +2452,7 @@ pub fn repair_artwork_auto_guarded_with_key(
     online_enabled: bool,
     paused: bool,
     steamgriddb_key: Option<&str>,
-    allowed: &dyn Fn() -> bool,
+    allowed: &(dyn Fn() -> bool + Sync),
 ) -> Result<Value, String> {
     repair_artwork_impl(
         games,
@@ -2465,15 +2465,132 @@ pub fn repair_artwork_auto_guarded_with_key(
     )
 }
 
+fn fetch_online_game_artwork(
+    http: &Client,
+    game: &Value,
+    steam_id: Option<&str>,
+    sgdb_key: Option<&str>,
+    want_banner: bool,
+    deadline: Option<Instant>,
+    allowed: &(dyn Fn() -> bool + Sync),
+) -> Result<(Option<StoredArtCandidate>, Option<StoredArtCandidate>), String> {
+    let mut result: Result<(Option<StoredArtCandidate>, Option<StoredArtCandidate>), String> =
+        if game["source"] == "xbox" {
+            if let Some(api_key) = sgdb_key {
+                steamgriddb_artwork(
+                    http,
+                    field(game, "name").trim(),
+                    api_key,
+                    true,
+                    want_banner,
+                    deadline,
+                    allowed,
+                )
+                .map(|(_, c, b)| (c, b))
+            } else {
+                Ok((None, None))
+            }
+        } else if let Some(steam_id) = steam_id {
+            online_artwork_with_deadline(http, steam_id, deadline, true, want_banner, allowed)
+                .map(|(c, b)| (c.map(|bytes| (bytes, "jpg")), b.map(|bytes| (bytes, "jpg"))))
+        } else if game["source"] == "epic" {
+            // Manifest/catalog identity first, then unique canonical-title
+            // Epic search. A Rocket League Steam fallback is permitted
+            // only with its precise title, never a vague substring.
+            match epic_artwork(http, game, want_banner, allowed, deadline) {
+                Ok((Some(c), b)) => Ok((Some(c), b)),
+                Ok((None, b)) if canonical_key(field(game, "name")) == "rocketleague" => {
+                    online_artwork_with_deadline(
+                        http,
+                        "252950",
+                        deadline,
+                        true,
+                        want_banner && b.is_none(),
+                        allowed,
+                    )
+                    .map(|(c, sb)| {
+                        (
+                            c.map(|bytes| (bytes, "jpg")),
+                            b.or_else(|| sb.map(|bytes| (bytes, "jpg"))),
+                        )
+                    })
+                }
+                other => other,
+            }
+        } else {
+            let title = game["name"].as_str().unwrap_or("");
+            match exact_app(http, title, allowed) {
+                Ok(Some((_, steam_id))) => online_artwork_with_deadline(
+                    http,
+                    &steam_id,
+                    deadline,
+                    true,
+                    want_banner,
+                    allowed,
+                )
+                .map(|(c, b)| (c.map(|bytes| (bytes, "jpg")), b.map(|bytes| (bytes, "jpg")))),
+                Ok(None) => {
+                    if valid_title(title.trim()) {
+                        let lookup = json!({"source":"epic","name":title.trim()});
+                        epic_artwork(http, &lookup, want_banner, allowed, deadline)
+                    } else {
+                        Ok((None, None))
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        };
+    if let (Ok((None, existing_banner)), Some(api_key)) = (&result, sgdb_key) {
+        if game["source"] != "xbox" && valid_title(field(game, "name").trim()) {
+            if let Ok((_, sgdb_cover, sgdb_banner)) = steamgriddb_artwork(
+                http,
+                field(game, "name").trim(),
+                api_key,
+                true,
+                want_banner && existing_banner.is_none(),
+                deadline,
+                allowed,
+            ) {
+                if sgdb_cover.is_some() || sgdb_banner.is_some() {
+                    let kept_banner = existing_banner.clone();
+                    result = Ok((sgdb_cover, kept_banner.or(sgdb_banner)));
+                }
+            }
+        }
+    }
+    result
+}
+
 fn repair_artwork_impl(
     games: &[Value],
     artwork_dir: &Path,
     online_enabled: bool,
     paused: bool,
     steamgriddb_key: Option<&str>,
-    allowed: &dyn Fn() -> bool,
+    allowed: &(dyn Fn() -> bool + Sync),
     automatic: bool,
 ) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    struct PlannedArtwork<'a> {
+        id: &'a str,
+        steam_id: Option<&'a str>,
+        install: Option<&'a str>,
+        need_cover: bool,
+        need_icon: bool,
+        selected: Option<StoredArtCandidate>,
+        selected_banner: Option<StoredArtCandidate>,
+        local_xbox_icon: Option<StoredArtCandidate>,
+        online_job_idx: Option<usize>,
+    }
+
+    struct OnlineArtworkJob<'a> {
+        game: &'a Value,
+        steam_id: Option<&'a str>,
+        want_banner: bool,
+    }
+
     let sgdb_key = valid_sgdb_api_key(steamgriddb_key);
     let started = Instant::now();
     let mut found = 0usize;
@@ -2490,6 +2607,9 @@ fn repair_artwork_impl(
     } else {
         None
     };
+
+    let mut planned = Vec::new();
+    let mut online_jobs = Vec::new();
     for game in games {
         if attempted >= REPAIR_LIMIT || started.elapsed() >= REPAIR_TIME {
             truncated = true;
@@ -2533,157 +2653,142 @@ fn repair_artwork_impl(
         }
         attempted += 1;
         let install = game["install_path"].as_str();
-        let mut patch = serde_json::Map::new();
-        patch.insert("id".into(), json!(id));
-        if need_cover {
-            let need_banner = game["banner"].as_str().unwrap_or("").is_empty();
-            let mut selected = local.or_else(|| {
+        let selected = if need_cover {
+            local.or_else(|| {
                 steam_id
                     .and_then(|s| local_cover(s, install))
                     .map(|bytes| (bytes, "jpg"))
+            })
+        } else {
+            None
+        };
+        let selected_banner = if need_cover && game["banner"].as_str().unwrap_or("").is_empty() {
+            local_nonsteam_banner(game).or_else(|| {
+                steam_id
+                    .and_then(|s| local_banner(s, install))
+                    .map(|bytes| (bytes, "jpg"))
+            })
+        } else {
+            None
+        };
+        let mut online_job_idx = None;
+        if need_cover
+            && selected.is_none()
+            && (game["source"] != "xbox" || sgdb_key.is_some())
+            && http.is_some()
+            && online_count < ONLINE_LIMIT
+            && started.elapsed() < REPAIR_TIME
+            && allowed()
+        {
+            let has_online_query = steam_id.is_some()
+                || (game["source"] == "epic"
+                    && (epic_identity(game).is_some()
+                        || valid_title(field(game, "name").trim())
+                        || canonical_key(field(game, "name")) == "rocketleague"))
+                || valid_title(field(game, "name").trim());
+            if has_online_query {
+                online_count += 1;
+                online_attempted.push(id.to_owned());
+            }
+            let want_banner =
+                game["banner"].as_str().unwrap_or("").is_empty() && selected_banner.is_none();
+            online_job_idx = Some(online_jobs.len());
+            online_jobs.push(OnlineArtworkJob {
+                game,
+                steam_id,
+                want_banner,
             });
-            let mut selected_banner = if need_banner {
-                local_nonsteam_banner(game).or_else(|| {
-                    steam_id
-                        .and_then(|s| local_banner(s, install))
-                        .map(|bytes| (bytes, "jpg"))
-                })
-            } else {
-                None
-            };
-            if selected.is_none()
-                // Without an optional user SteamGridDB API key, Xbox lacks a
-                // verified Steam ID and must not consume the shared budget.
-                && (game["source"] != "xbox" || sgdb_key.is_some())
-                && http.is_some()
-                && online_count < ONLINE_LIMIT
-                && started.elapsed() < REPAIR_TIME
-                && allowed()
-            {
-                let has_online_query = steam_id.is_some()
-                    || (game["source"] == "epic"
-                        && (epic_identity(game).is_some()
-                            || valid_title(field(game, "name").trim())
-                            || canonical_key(field(game, "name")) == "rocketleague"))
-                    || valid_title(field(game, "name").trim());
-                if has_online_query {
-                    online_count += 1;
-                    online_attempted.push(id.to_owned());
+        }
+        planned.push(PlannedArtwork {
+            id,
+            steam_id,
+            install,
+            need_cover,
+            need_icon,
+            selected,
+            selected_banner,
+            local_xbox_icon,
+            online_job_idx,
+        });
+    }
+
+    let deadline = Some(started + REPAIR_TIME);
+    let online_results: Vec<
+        Mutex<Option<Result<(Option<StoredArtCandidate>, Option<StoredArtCandidate>), String>>>,
+    > = (0..online_jobs.len()).map(|_| Mutex::new(None)).collect();
+    if let Some(http_client) = http.as_ref() {
+        if online_jobs.len() == 1 {
+            let job = &online_jobs[0];
+            if started.elapsed() < REPAIR_TIME {
+                let res = fetch_online_game_artwork(
+                    http_client,
+                    job.game,
+                    job.steam_id,
+                    sgdb_key,
+                    job.want_banner,
+                    deadline,
+                    allowed,
+                );
+                if let Ok(mut slot) = online_results[0].lock() {
+                    *slot = Some(res);
                 }
-                let http = http.as_ref().unwrap();
-                let deadline = Some(started + REPAIR_TIME);
-                let want_banner = need_banner && selected_banner.is_none();
-                let mut result: Result<
-                    (Option<StoredArtCandidate>, Option<StoredArtCandidate>),
-                    String,
-                > = if game["source"] == "xbox" {
-                    if let Some(api_key) = sgdb_key {
-                        steamgriddb_artwork(
-                            http,
-                            field(game, "name").trim(),
-                            api_key,
-                            true,
-                            want_banner,
+            }
+        } else if online_jobs.len() > 1 {
+            let next_job = AtomicUsize::new(0);
+            let workers = online_jobs.len().min(4);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        if started.elapsed() >= REPAIR_TIME {
+                            break;
+                        }
+                        let idx = next_job.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = online_jobs.get(idx) else {
+                            break;
+                        };
+                        let res = fetch_online_game_artwork(
+                            http_client,
+                            job.game,
+                            job.steam_id,
+                            sgdb_key,
+                            job.want_banner,
                             deadline,
                             allowed,
-                        )
-                        .map(|(_, c, b)| (c, b))
-                    } else {
-                        Ok((None, None))
-                    }
-                } else if let Some(steam_id) = steam_id {
-                    online_artwork_with_deadline(
-                        http,
-                        steam_id,
-                        deadline,
-                        true,
-                        want_banner,
-                        allowed,
-                    )
-                    .map(|(c, b)| (c.map(|bytes| (bytes, "jpg")), b.map(|bytes| (bytes, "jpg"))))
-                } else if game["source"] == "epic" {
-                    // Manifest/catalog identity first, then unique canonical-title
-                    // Epic search. A Rocket League Steam fallback is permitted
-                    // only with its precise title, never a vague substring.
-                    match epic_artwork(http, game, want_banner, allowed, deadline) {
-                        Ok((Some(c), b)) => Ok((Some(c), b)),
-                        Ok((None, b)) if canonical_key(field(game, "name")) == "rocketleague" => {
-                            online_artwork_with_deadline(
-                                http,
-                                "252950",
-                                deadline,
-                                true,
-                                want_banner && b.is_none(),
-                                allowed,
-                            )
-                            .map(|(c, sb)| {
-                                (
-                                    c.map(|bytes| (bytes, "jpg")),
-                                    b.or_else(|| sb.map(|bytes| (bytes, "jpg"))),
-                                )
-                            })
+                        );
+                        if let Ok(mut slot) = online_results[idx].lock() {
+                            *slot = Some(res);
                         }
-                        other => other,
-                    }
-                } else {
-                    let title = game["name"].as_str().unwrap_or("");
-                    match exact_app(http, title, allowed) {
-                        Ok(Some((_, steam_id))) => online_artwork_with_deadline(
-                            http,
-                            &steam_id,
-                            deadline,
-                            true,
-                            want_banner,
-                            allowed,
-                        )
-                        .map(|(c, b)| {
-                            (c.map(|bytes| (bytes, "jpg")), b.map(|bytes| (bytes, "jpg")))
-                        }),
-                        Ok(None) => {
-                            if valid_title(title.trim()) {
-                                let lookup = json!({"source":"epic","name":title.trim()});
-                                epic_artwork(http, &lookup, want_banner, allowed, deadline)
-                            } else {
-                                Ok((None, None))
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
-                };
-                if let (Ok((None, existing_banner)), Some(api_key)) = (&result, sgdb_key) {
-                    if game["source"] != "xbox" && valid_title(field(game, "name").trim()) {
-                        if let Ok((_, sgdb_cover, sgdb_banner)) = steamgriddb_artwork(
-                            http,
-                            field(game, "name").trim(),
-                            api_key,
-                            true,
-                            want_banner && existing_banner.is_none(),
-                            deadline,
-                            allowed,
-                        ) {
-                            if sgdb_cover.is_some() || sgdb_banner.is_some() {
-                                let kept_banner = existing_banner.clone();
-                                result = Ok((sgdb_cover, kept_banner.or(sgdb_banner)));
-                            }
-                        }
-                    }
+                    });
                 }
-                match result {
-                    Ok((cover_res, banner_res)) if allowed() => {
-                        selected = cover_res;
-                        if selected_banner.is_none() {
-                            selected_banner = banner_res;
-                        }
-                    }
-                    Ok(_) => (),
-                    Err(e) => {
-                        if failures.len() < 10 {
-                            failures.push(format!("{id}: {e}"))
+            });
+        }
+    }
+
+    for mut item in planned {
+        let mut patch = serde_json::Map::new();
+        patch.insert("id".into(), json!(item.id));
+        if item.need_cover {
+            if let Some(job_idx) = item.online_job_idx {
+                if let Ok(mut slot) = online_results[job_idx].lock() {
+                    if let Some(result) = slot.take() {
+                        match result {
+                            Ok((cover_res, banner_res)) if allowed() => {
+                                item.selected = cover_res;
+                                if item.selected_banner.is_none() {
+                                    item.selected_banner = banner_res;
+                                }
+                            }
+                            Ok(_) => (),
+                            Err(e) => {
+                                if failures.len() < 10 {
+                                    failures.push(format!("{}: {e}", item.id))
+                                }
+                            }
                         }
                     }
                 }
             }
-            if let Some((bytes, ext)) = selected {
+            if let Some((bytes, ext)) = item.selected {
                 match store(&bytes, ext, artwork_dir) {
                     Ok(cover) => {
                         patch.insert("cover".into(), json!(cover));
@@ -2691,20 +2796,21 @@ fn repair_artwork_impl(
                     }
                     Err(e) => {
                         if failures.len() < 10 {
-                            failures.push(format!("{id}: {e}"))
+                            failures.push(format!("{}: {e}", item.id))
                         }
                     }
                 }
             }
-            if let Some((bytes, ext)) = selected_banner {
+            if let Some((bytes, ext)) = item.selected_banner {
                 if let Ok(banner) = store(&bytes, ext, artwork_dir) {
                     patch.insert("banner".into(), json!(banner));
                 }
             }
         }
-        if need_icon {
-            if let Some((bytes, ext)) =
-                local_xbox_icon.or_else(|| steam_id.and_then(|s| local_icon(s, install)))
+        if item.need_icon {
+            if let Some((bytes, ext)) = item
+                .local_xbox_icon
+                .or_else(|| item.steam_id.and_then(|s| local_icon(s, item.install)))
             {
                 match store(&bytes, ext, artwork_dir) {
                     Ok(icon) => {
@@ -2713,7 +2819,7 @@ fn repair_artwork_impl(
                     }
                     Err(e) => {
                         if failures.len() < 10 {
-                            failures.push(format!("{id}: {e}"))
+                            failures.push(format!("{}: {e}", item.id))
                         }
                     }
                 }

@@ -186,13 +186,17 @@ test('Windows WebView2 art uses the local protocol origin; Electron URLs stay un
   const windows = makeWindow('Win32', 'http:');
   load(windows);
   assert.equal(windows.OrbitArtworkUrl(token), `http://orbit-art.localhost/file/${token}`);
+  assert.equal(windows.OrbitArtworkThumbUrl(token), `http://orbit-art.localhost/thumb/${token}`);
   assert.equal(windows.OrbitArtworkUrl('../outside.png'), null);
+  assert.equal(windows.OrbitArtworkThumbUrl('../outside.png'), null);
   const secure = makeWindow('Win32', 'https:');
   load(secure);
   assert.equal(secure.OrbitArtworkUrl(token), `https://orbit-art.localhost/file/${token}`);
+  assert.equal(secure.OrbitArtworkThumbUrl(token), `https://orbit-art.localhost/thumb/${token}`);
   const mac = makeWindow('MacIntel', 'tauri:');
   load(mac);
   assert.equal(mac.OrbitArtworkUrl(token), `orbit-art://file/${token}`);
+  assert.equal(mac.OrbitArtworkThumbUrl(token), `orbit-art://thumb/${token}`);
   assert.equal(load({}), undefined);
 
   // Both renderer views must use the Tauri helper rather than raw orbit-art:

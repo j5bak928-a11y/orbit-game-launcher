@@ -81,18 +81,18 @@ try {
 
     $signingKey = [Environment]::GetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY', 'Process')
     $updaterKeyPath = [Environment]::GetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY_PATH', 'Process')
+    $signingPassword = [Environment]::GetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'Process')
     if ([string]::IsNullOrWhiteSpace($signingKey) -and [string]::IsNullOrWhiteSpace($updaterKeyPath)) {
         $defaultUpdaterKey = Join-Path $env:USERPROFILE '.tauri\orbit-updater.key'
-        if (Test-Path -LiteralPath $defaultUpdaterKey) {
-            $updaterKeyPath = $defaultUpdaterKey
-            $env:TAURI_SIGNING_PRIVATE_KEY_PATH = $updaterKeyPath
-            if ($null -eq [Environment]::GetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'Process')) {
-                $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
-            }
-        }
+        if (Test-Path -LiteralPath $defaultUpdaterKey) { $updaterKeyPath = $defaultUpdaterKey }
     }
     $hasUpdaterKey = (-not [string]::IsNullOrWhiteSpace($signingKey)) -or
         ((-not [string]::IsNullOrWhiteSpace($updaterKeyPath)) -and (Test-Path -LiteralPath $updaterKeyPath))
+    # Keep the signing key out of the environment while checks, npm packages and
+    # Rust build scripts run; sign-local-distribution.ps1 gets it after the build.
+    foreach ($key in @('TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PATH', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD')) {
+        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+    }
 
     $releaseTag = "v$version"
     if ($AllowUntaggedBuild) {
@@ -162,9 +162,6 @@ try {
         $resources[(Join-Path $runtime $nameOfDll)] = $nameOfDll
     }
     $bundleOverlay = @{resources=$resources}
-    if ($hasUpdaterKey) {
-        $bundleOverlay.createUpdaterArtifacts = $true
-    }
     $overlay = Join-Path $release 'local-bundle-resources.json'
     @{bundle=$bundleOverlay} | ConvertTo-Json -Depth 6 |
         Set-Content -LiteralPath $overlay -Encoding UTF8
@@ -210,50 +207,27 @@ try {
     $zip = Join-Path $dist "Orbit-Launcher-Portable-$version.zip"
     Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $zip -CompressionLevel Optimal -Force
 
-    $artifacts = @($nsis, $msi, $zip)
     if ($hasUpdaterKey) {
-        $nsisSig = "$nsis.sig"
-        if (-not (Test-Path -LiteralPath $nsisSig)) {
-            if (-not [string]::IsNullOrWhiteSpace($updaterKeyPath)) {
-                & npx.cmd tauri signer sign --private-key-path $updaterKeyPath --app-version $version $nsis
-            } else {
-                & npx.cmd tauri signer sign --app-version $version $nsis
-            }
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $nsisSig)) {
-                throw "Missing or failed updater signature: $nsisSig"
-            }
-        }
-        $distSetup = Join-Path $dist "Orbit-Launcher-Setup-$version.exe"
-        $distSig = Join-Path $dist "Orbit-Launcher-Setup-$version.exe.sig"
-        Copy-Item -LiteralPath $nsis -Destination $distSetup -Force
-        Copy-Item -LiteralPath $nsisSig -Destination $distSig -Force
-        $signature = (Get-Content -LiteralPath $distSig -Raw).Trim()
-        if ([string]::IsNullOrWhiteSpace($signature)) {
-            throw "Updater signature file is empty: $distSig"
-        }
-        $latestJsonObj = [ordered]@{
-            version = $version
-            notes = "Orbit Launcher v$version"
-            pub_date = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-            platforms = [ordered]@{
-                'windows-x86_64' = [ordered]@{
-                    signature = $signature
-                    url = "https://github.com/j5bak928-a11y/orbit-game-launcher/releases/download/v$version/Orbit-Launcher-Setup-$version.exe"
-                }
+        # The key is handed over only for this step.
+        if (-not [string]::IsNullOrWhiteSpace($signingKey)) { $env:TAURI_SIGNING_PRIVATE_KEY = $signingKey }
+        if ($null -ne $signingPassword) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $signingPassword }
+        try {
+            & (Join-Path $PSScriptRoot 'sign-local-distribution.ps1') -Distribution $dist -Version $version -Nsis $nsis -Msi $msi -PrivateKeyPath $updaterKeyPath
+        } finally {
+            foreach ($key in @('TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD')) {
+                [Environment]::SetEnvironmentVariable($key, $null, 'Process')
             }
         }
-        $latestJsonPath = Join-Path $dist 'latest.json'
-        [IO.File]::WriteAllText($latestJsonPath, ($latestJsonObj | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
-        $artifacts += @($distSetup, $distSig, $latestJsonPath)
+    } else {
+        & (Join-Path $PSScriptRoot 'finalize-local-distribution.ps1') -Distribution $dist -Version $version -Msi $msi
     }
 
-    $manifest = $artifacts | ForEach-Object {
-        [pscustomobject]@{path=$_;bytes=(Get-Item -LiteralPath $_).Length;sha256=(Get-Sha256 $_)}
+    $manifest = Get-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') | ForEach-Object {
+        $file = Join-Path $dist (($_ -split '  ', 2)[1])
+        [pscustomobject]@{path=$file;bytes=(Get-Item -LiteralPath $file).Length;sha256=(Get-Sha256 $file)}
     }
     $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dist 'manifest.json') -Encoding UTF8
     $manifest | Format-Table -AutoSize | Out-String | Write-Output
-
-    & (Join-Path $PSScriptRoot 'finalize-local-distribution.ps1') -Distribution $dist -Version $version -Msi $msi -Signed:$hasUpdaterKey
 
     if (-not $AllowUntaggedBuild) {
         $changedByChecks = @(Get-TreeProblems)
@@ -262,7 +236,7 @@ try {
         }
     }
     if ($hasUpdaterKey) {
-        Write-Output "PASS: local Tauri Rust $version with signed updater artifacts ($distSetup, $distSig, latest.json); both installers contain the runtime DLLs."
+        Write-Output "PASS: local Tauri Rust $version with signed updater artifacts (Orbit-Launcher-Setup-$version.exe, .sig, latest.json in $dist); both installers contain the runtime DLLs."
     } else {
         Write-Output "PASS: unsigned local Tauri Rust $version; both installers contain the runtime DLLs."
     }

@@ -248,7 +248,7 @@ async function maybeAutoEnterControllerMode(){
   await openControllerMode().catch(error=>toast(error.message,true));
  }
 }
-const sourceNames={steam:'Steam',epic:'Epic Games',gog:'GOG',ea:'EA app',ubisoft:'Ubisoft Connect',battlenet:'Battle.net',xbox:'Xbox / PC Game Pass',folder:'Local',manual:'Manual'};
+const sourceNames={steam:'Steam',epic:'Epic Games',gog:'GOG',ea:'EA app',ubisoft:'Ubisoft Connect',battlenet:'Battle.net',xbox:'Xbox / PC Game Pass',amazon:'Amazon Games',itch:'itch.io',folder:'Local',manual:'Manual'};
 const palette=['#8b7aff','#5bafef','#fc8ca8','#53c5b3','#f3a65c','#bf87f5'];
 function artwork(token){return /^[a-f\d-]{36}\.(jpg|jpeg|png|webp)$/.test(token||'')?(window.OrbitArtworkUrl?.(token)||`orbit-art://file/${token}`):null}
 // One image per card in the common case: loading the icon behind every
@@ -908,7 +908,8 @@ function settingsView(){const s=state.settings,folders=s.libraryFolders||[];retu
  <div class="folder-list">${folders.length?folders.map((f,index)=>`<div class="folder-item">${ic('folder',15)}<span title="${esc(f)}">${esc(f)}</span><button data-action="remove-folder" data-index="${index}" aria-label="${tr('Remove folder')}">${ic('close',15)}</button></div>`).join(''):`<span class="setting-help">${tr('No custom folders yet. Steam, Epic and GOG discovery works independently.')}</span>`}</div><div style="margin-top:16px"><button class="secondary-btn" data-action="scan">${ic('refresh',15)} ${tr('Scan now')}</button></div></div>
  <div class="settings-card"><h2>${tr('Data & privacy')}</h2><p>${tr('Your collection lives in a local SQLite database. Orbit does not require an account.')}</p>
  <div class="setting-row"><div><div class="setting-name">${tr('Application data')}</div><div class="setting-help">${tr('Browse your database, artwork cache, and preferences.')}</div></div><button class="secondary-btn" data-action="open-data">${ic('folder',15)} ${tr('Open folder')}</button></div>
- <div class="setting-row"><div><div class="setting-name">${tr('Library backup')}</div><div class="setting-help">${tr('Portable .orbit backups include artwork and metadata. JSON exports contain metadata only.')}</div></div><div class="setting-control" style="display:flex;gap:7px"><button class="secondary-btn" data-action="export">${ic('download',15)} ${tr('Export')}</button><button class="secondary-btn" data-action="restore">${ic('upload',15)} ${tr('Restore')}</button></div></div></div>
+ <div class="setting-row"><div><div class="setting-name">${tr('Library backup')}</div><div class="setting-help">${tr('Portable .orbit backups include artwork and metadata. JSON exports contain metadata only.')}</div></div><div class="setting-control" style="display:flex;gap:7px"><button class="secondary-btn" data-action="export">${ic('download',15)} ${tr('Export')}</button><button class="secondary-btn" data-action="restore">${ic('upload',15)} ${tr('Restore')}</button></div></div>
+ ${autoBackupRows(s)}</div>
  </div></div></section>`;
 }
 function renderShell(){el('app').innerHTML=`<div class="app-shell"><div id="side-slot">${sidebar()}</div><div class="workspace"><div id="top-slot">${topbar()}</div><main class="content-scroll" id="main-scroll" tabindex="-1"><div id="page-slot"></div></main></div></div>`;el('main-scroll').addEventListener('scroll',()=>{if(el('virtual-games')&&!scrollFrame){scrollFrame=requestAnimationFrame(()=>{scrollFrame=null;renderVirtual()})}},{passive:true});renderPage()}
@@ -1022,6 +1023,14 @@ function handleOrbitEvent(event){
  if(event.type==='windowState')controllerMode?.windowState(event);
  if(event.type==='toggleControllerMode')Promise.resolve().then(toggleControllerMode).catch(error=>toast(error.message,true));
  if(event.type==='error')toast(event.message,true);
+}
+// Scheduled backups (Settings > Library backup): folder, on/off, schedule, copies kept.
+function autoBackupRows(s){
+ const folder=String(s.autoBackupFolder||''),keep=Number(s.autoBackupKeep)||5,keeps=[...new Set([3,5,10,20,keep])].sort((a,b)=>a-b);
+ const last=s.autoBackupLastAt?tr('Last backup: {date}',{date:recentDate(s.autoBackupLastAt)}):tr('No automatic backup yet.');
+ return `<div class="setting-row"><div><div class="setting-name">${tr('Automatic backups')}</div><div class="setting-help">${tr('Save a portable backup to a folder you choose, such as a second drive or a OneDrive folder, and keep the newest copies.')}</div></div><button class="switch ${s.autoBackupEnabled&&folder?'on':''}" data-action="setting-toggle" data-key="autoBackupEnabled" role="switch" aria-checked="${!!(s.autoBackupEnabled&&folder)}" aria-label="${tr('Automatic backups')}" ${folder?'':'disabled'}></button></div>
+ <div class="setting-row"><div><div class="setting-name">${tr('Backup folder')}</div><div class="setting-help auto-backup-folder">${folder?esc(folder):tr('Choose a folder to turn on automatic backups.')}</div></div><div class="setting-control"><button class="secondary-btn" data-action="choose-backup-folder">${ic('folder',15)} ${tr('Choose folder')}</button></div></div>
+ <div class="setting-row"><div><div class="setting-name">${tr('Backup schedule')}</div><div class="setting-help auto-backup-last">${last}</div></div><div class="setting-control" style="display:flex;flex-wrap:wrap;gap:7px"><div class="select-wrap"><select id="auto-backup-frequency" aria-label="${tr('Backup schedule')}"><option value="daily" ${s.autoBackupFrequency==='daily'?'selected':''}>${tr('Daily')}</option><option value="weekly" ${s.autoBackupFrequency!=='daily'?'selected':''}>${tr('Weekly')}</option></select></div><div class="select-wrap"><select id="auto-backup-keep" aria-label="${tr('Backups to keep')}">${keeps.map(n=>`<option value="${n}" ${n===keep?'selected':''}>${tr('Keep {count}',{count:n})}</option>`).join('')}</select></div><button class="secondary-btn" data-action="backup-now" ${folder?'':'disabled'}>${tr('Back up now')}</button></div></div>`;
 }
 async function saveSettings(patch){
  const previousLanguage=state.settings?.language||'system';
@@ -1337,7 +1346,7 @@ function syncFieldAria(node,announce=false){
   clearFieldError(node);
  }
 }
-function editor(g){const isEdit=!!g;const title=t(isEdit?'Edit game':'Add a game');const params=formatLaunchArgsInput(g?.launch_args);const envText=formatEnvText(g?.launch_env);const profiles=Array.isArray(g?.launch_profiles)?g.launch_profiles:[];const hasAdvanced=!!(g?.launch_uri||g?.working_dir||(Array.isArray(g?.launch_args)&&g.launch_args.length)||envText||profiles.length);
+function editor(g){const isEdit=!!g;const title=t(isEdit?'Edit game':'Add a game');const params=formatLaunchArgsInput(g?.launch_args);const envText=formatEnvText(g?.launch_env);const profiles=Array.isArray(g?.launch_profiles)?g.launch_profiles:[];const hasAdvanced=!!(g?.launch_uri||g?.working_dir||(Array.isArray(g?.launch_args)&&g.launch_args.length)||(Array.isArray(g?.watch_processes)&&g.watch_processes.length)||envText||profiles.length);
  const imgSection=(key,label)=>`<div class="image-upload"><div id="preview-${key}">${artwork(g?.[key])?`<img src="${artwork(g[key])}" alt="${tr('{label} preview',{label:t(label)})}" />`:key==='cover'&&artwork(g?.icon)?`<div class="auto-icon-preview"><img src="${artwork(g.icon)}" alt="${tr('Icon fallback')}" /></div>`:`<div class="image-placeholder">${ic('image',21)}</div>`}</div><div style="flex:1"><p>${tr(label)}</p><small>${tr(key==='icon'?'Used when no cover exists':'PNG, JPEG or WebP')}</small></div><button type="button" class="secondary-btn" data-action="choose-art" data-key="${key}">${tr('Choose')}</button><button type="button" class="small-link" data-action="clear-art" data-key="${key}" aria-label="${tr('Clear {label}',{label:t(label)})}">${tr('Clear')}</button></div>`;
  return dialogFrame(title,t(isEdit?'Update this game without changing its installation.':'Select any locally installed game executable. Orbit recognizes known game filenames and looks for cover art or an icon.'),`<form id="game-form" data-form="game" data-id="${esc(g?.id||'')}" novalidate><div class="dialog-body">
   <div class="field"><label for="game-name">${tr('Game title *')}</label><input id="game-name" name="name" type="text" maxlength="140" value="${esc(g?.name||'')}" placeholder="${tr('For example, Hollow Knight')}" required aria-invalid="false" data-error="game-name-error" /><span id="game-name-error" class="field-error">${tr('Enter a game title.')}</span></div>
@@ -1355,6 +1364,7 @@ function editor(g){const isEdit=!!g;const title=t(isEdit?'Edit game':'Add a game
    <div class="field"><label for="game-uri">${tr('Launcher URI (optional)')}</label><input id="game-uri" name="launch_uri" value="${esc(g?.launch_uri||'')}" type="text" placeholder="steam://rungameid/12345 · shell:AppsFolder\\..." aria-invalid="false" /><small>${tr('Orbit launches through the associated game launcher or Windows AppsFolder URI. Add the game executable for direct playtime tracking.')}</small></div>
    <div class="field"><label for="game-workdir">${tr('Working directory')}</label><div class="file-field"><input id="game-workdir" name="working_dir" type="text" value="${esc(g?.working_dir||'')}" placeholder="${tr('Defaults to executable folder')}" aria-invalid="false" /><button type="button" class="secondary-btn" data-action="choose-workdir">${ic('folder',15)} ${tr('Browse folder')}</button></div></div>
    <div class="field"><label for="game-args">${tr('Launch arguments')}</label><input id="game-args" name="launch_args" type="text" value="${esc(params)}" placeholder="--fullscreen --windowed" aria-invalid="false" data-error="game-args-error" /><span id="game-args-error" class="field-error">${tr('Check unmatched quotes or invalid JSON in launch arguments.')}</span><small>${tr('Optional command-line flags, e.g. --fullscreen --skip-intro.')}</small></div>
+   <div class="field"><label for="game-watch">${tr('Tracked processes')}</label><input id="game-watch" name="watch_processes" type="text" value="${esc((Array.isArray(g?.watch_processes)?g.watch_processes:[]).join(', '))}" placeholder="Game.exe, GameLauncher.exe" spellcheck="false" autocomplete="off" aria-invalid="false" aria-describedby="game-watch-help" data-error="game-watch-error" /><span id="game-watch-error" class="field-error">${tr('Use process names like Game.exe, separated by commas.')}</span><small id="game-watch-help">${tr('Optional. If the game starts through another launcher or a mod manager, list its own process names so playtime is tracked from them.')}</small></div>
    <div class="field"><label for="game-env">${tr('Environment variables')}</label><textarea id="game-env" name="launch_env" class="env-textarea" rows="3" placeholder="DXVK_HUD=fps&#10;MANGOHUD=1" aria-invalid="false" data-error="game-env-error">${esc(envText)}</textarea><span id="game-env-error" class="field-error">${tr('Use KEY=VALUE format (one per line) for environment variables.')}</span><small>${tr('Optional KEY=VALUE pairs (one per line) applied when launching this game.')}</small></div>
    <div class="profiles-editor-block"><div class="profiles-editor-head"><div><strong>${tr('Alternative launch profiles')}</strong><small>${tr('Create quick-launch presets for mod loaders, DirectX modes, or custom arguments.')}</small></div><button type="button" class="secondary-btn" data-action="add-launch-profile">${ic('plus',14)} ${tr('Add profile')}</button></div><div id="launch-profiles-list" class="profiles-editor-list">${profiles.map((p,i)=>launchProfileRow(p,i)).join('')}</div></div>
   </div></details>
@@ -1867,6 +1877,8 @@ async function storeGame(form){
  if(!String(data.name||'').trim()){setFieldError(el('game-name'),t('Enter a game title.'));return;}
  if(!data.executable?.trim()&&!data.launch_uri?.trim()){setFieldError(el('game-executable'),t('Choose an executable or enter a supported game-launch URI.'));return;}
  try{data.launch_args=parseLaunchArgsInput(data.launch_args);}catch{setFieldError(el('game-args'),t('Check unmatched quotes or invalid JSON in launch arguments.'));return}
+ data.watch_processes=String(data.watch_processes||'').split(/[,;\n]/).map(name=>name.trim()).filter(Boolean);
+ if(data.watch_processes.length>16||data.watch_processes.some(name=>!/^[^\\/:*?"<>|]+\.exe$/i.test(name))){setFieldError(el('game-watch'),t('Use process names like Game.exe, separated by commas.'));return}
  try{data.launch_env=parseEnvText(data.launch_env);}catch(e){setFieldError(el('game-env'),e.message);return}
  try{data.launch_profiles=collectLaunchProfiles(form);}catch(e){
   const list=el('launch-profiles-list');
@@ -2212,6 +2224,8 @@ async function handleAction(button,event=null){const action=button.dataset.actio
   case 'view':state.view=button.dataset.view;await saveSettings({view:state.view});renderPage({keepScroll:true});break;
   case 'accent':await saveSettings({accent:button.dataset.color});break;
   case 'setting-toggle':{const key=button.dataset.key;await saveSettings({[key]:!state.settings[key]});break;}
+  case 'choose-backup-folder':{try{const folder=await window.orbit.chooseFolder();if(folder)await saveSettings({autoBackupFolder:folder});}catch(e){toast(e.message,true)}break;}
+  case 'backup-now':{button.disabled=true;try{const result=await window.orbit.runBackupNow();toast(t('Backup saved to {path}',{path:result?.path||''}));await saveSettings({});}catch(e){toast(e.message,true)}finally{button.disabled=false}break;}
   case 'add-folder':{try{const dir=await window.orbit.chooseFolder();if(dir){const folders=[...new Set([...state.settings.libraryFolders,dir])];await saveSettings({libraryFolders:folders});toast(t('Scan location added.'))}}catch(e){toast(e.message,true)}break;}
   case 'remove-folder':{
    const index=Number(button.dataset.index);
@@ -2297,6 +2311,8 @@ document.addEventListener('change',async event=>{const target=event.target;
   return;
  }
  if(target.id==='density-select'){try{await saveSettings({libraryDensity:target.value});renderPage({keepScroll:true})}catch(e){toast(e.message,true)}}
+ if(target.id==='auto-backup-frequency'){try{await saveSettings({autoBackupFrequency:target.value})}catch(e){toast(e.message,true)}}
+ if(target.id==='auto-backup-keep'){try{await saveSettings({autoBackupKeep:Number(target.value)})}catch(e){toast(e.message,true)}}
 });
 document.addEventListener('blur',event=>{syncFieldAria(event.target,true);},true);
 let searchTimer;document.addEventListener('input',event=>{

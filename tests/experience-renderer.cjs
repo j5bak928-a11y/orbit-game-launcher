@@ -251,6 +251,64 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    assert.equal(await hero.locator('.hero-caption.hero-live').count(),1,'the hero shows Playing now while the featured game runs');
    await fixture.close();
   }
+  // Windows High Contrast (forced colors): focus, selection, switches and chart bars
+  // must stay visible after the browser replaces author colors with system colors.
+  {
+   const fixture=await fixturePage(6);
+   await fixture.emulateMedia({forcedColors:'active'});
+   const probe=await fixture.evaluate(()=>{
+    const color=(css,pseudo)=>{const el=document.createElement('span');el.style.cssText=css;document.body.append(el);const value=getComputedStyle(el,pseudo).backgroundColor;el.remove();return value;};
+    const highlight=color('background:Highlight'),canvas=color('background:Canvas');
+    const make=(cls,tag='div')=>{const el=document.createElement(tag);el.className=cls;el.style.cssText='display:block;width:20px;height:20px';document.body.append(el);return el;};
+    const bar=make('statistics-bar has-time'),fill=make('breakdown-fill'),off=make('switch','button'),on=make('switch on','button');
+    const result={highlight,canvas,
+     bar:getComputedStyle(bar).backgroundColor,fill:getComputedStyle(fill).backgroundColor,
+     switchOff:getComputedStyle(off).backgroundColor,switchOn:getComputedStyle(on).backgroundColor,
+     knobOff:getComputedStyle(off,'::after').backgroundColor,knobOn:getComputedStyle(on,'::after').backgroundColor,
+     activeNav:getComputedStyle(document.querySelector('.sidebar .nav-item.active')).backgroundColor,
+     idleNav:getComputedStyle(document.querySelector('.sidebar .nav-item:not(.active)')).backgroundColor};
+    for(const el of [bar,fill,off,on])el.remove();
+    return result;
+   });
+   assert.notEqual(probe.highlight,probe.canvas,'forced-colors emulation provides distinct system colors');
+   assert.equal(probe.bar,probe.highlight,'statistics bars are painted in Highlight');
+   assert.equal(probe.fill,probe.highlight,'breakdown fills are painted in Highlight');
+   assert.equal(probe.switchOn,probe.highlight,'an on switch uses Highlight');
+   assert.notEqual(probe.switchOff,probe.switchOn,'on and off switches differ');
+   assert.notEqual(probe.knobOff,probe.switchOff,'the switch knob is visible against its track');
+   assert.equal(probe.activeNav,probe.highlight,'the selected navigation item uses Highlight');
+   assert.notEqual(probe.idleNav,probe.activeNav,'selected and unselected navigation items differ');
+   await fixture.locator('#global-search').focus();
+   const focusRing=await fixture.locator('#global-search').evaluate(el=>{const s=getComputedStyle(el);return {style:s.outlineStyle,width:parseFloat(s.outlineWidth)};});
+   assert.equal(focusRing.style,'solid','focused fields show a solid outline in forced colors');
+   assert.ok(focusRing.width>=2,`focus outline is at least 2px (got ${focusRing.width})`);
+   await fixture.close();
+  }
+  // Scheduled backups: the switch waits for a folder; schedule, copies and Back up now save.
+  {
+   const fixture=await fixturePage(3);
+   await fixture.locator('nav [data-route=settings]').click();
+   const toggle=fixture.locator('[data-action=setting-toggle][data-key=autoBackupEnabled]');
+   assert.ok(await toggle.isDisabled(),'automatic backups cannot be turned on before a folder is chosen');
+   assert.ok(await fixture.locator('[data-action=backup-now]').isDisabled());
+   await fixture.locator('[data-action=choose-backup-folder]').click();
+   await fixture.locator('.auto-backup-folder').filter({hasText:'C:/Games'}).waitFor();
+   assert.ok(await toggle.isEnabled(),'choosing a folder enables the switch');
+   await toggle.click();
+   await fixture.waitForFunction(()=>document.querySelector('[data-key=autoBackupEnabled]')?.getAttribute('aria-checked')==='true');
+   await fixture.locator('#auto-backup-frequency').selectOption('daily');
+   await fixture.locator('#auto-backup-keep').selectOption('10');
+   const saved=await fixture.evaluate(async()=>(await window.orbit.saveSettings({})));
+   assert.equal(saved.autoBackupEnabled,true);
+   assert.equal(saved.autoBackupFolder,'C:/Games');
+   assert.equal(saved.autoBackupFrequency,'daily');
+   assert.equal(saved.autoBackupKeep,10,'the copies-kept choice is saved as a number');
+   assert.match(await fixture.locator('.auto-backup-last').textContent(),/No automatic backup yet/);
+   await fixture.locator('[data-action=backup-now]').click();
+   await fixture.locator('.auto-backup-last').filter({hasText:'Last backup'}).waitFor();
+   assert.match(await fixture.locator('.auto-backup-last').textContent(),/Last backup: Today/,'Back up now updates the last backup line');
+   await fixture.close();
+  }
   {
    const fixture=await fixturePage(0),shuffle=fixture.locator('.home-page [data-action=shuffle]');
    assert.equal(await shuffle.count(),0,'an empty library hides the Choose for me suggestion action');
@@ -304,6 +362,30 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    assert.equal(game.banner,'33333333-3333-4333-8333-333333333333.png');
    assert.equal(game.name,'My game');
    assert(!Object.hasOwn(game,'cover-search-title'));
+   await fixture.close();
+  }
+  // Process-watch rules: the editor validates and saves the tracked process names.
+  {
+   const fixture=await fixturePage(1);
+   await fixture.locator('header [data-action=add]').click();
+   await fixture.locator('#game-name').fill('Launcher Wrapped');
+   await fixture.locator('#game-executable').fill('C:/Games/Wrapped/Launcher.exe');
+   await fixture.locator('#game-form summary').filter({hasText:'Advanced launch options'}).click();
+   assert.equal(await fixture.locator('#game-watch').getAttribute('aria-describedby'),'game-watch-help','the help text describes the field');
+   await fixture.locator('#game-watch').fill('C:\\Games\\Wrapped\\Game.exe');
+   await fixture.locator('#game-form [type=submit]').click();
+   assert.equal(await fixture.locator('#game-form').count(),1,'an invalid process name keeps the editor open');
+   assert.equal(await fixture.locator('#game-watch').getAttribute('aria-invalid'),'true','a full path is rejected');
+   await fixture.locator('#game-watch').fill(' Game.exe, GameHelper.exe ,, ');
+   await fixture.locator('#game-form [type=submit]').click();
+   await fixture.locator('#game-form').waitFor({state:'detached'});
+   const saved=await fixture.evaluate(async()=>(await window.orbit.listGames()).find(item=>item.name==='Launcher Wrapped'));
+   assert.deepEqual(saved.watch_processes,['Game.exe','GameHelper.exe'],'names are trimmed and empty entries dropped');
+   await fixture.locator('.game-card').filter({hasText:'Launcher Wrapped'}).first().locator('.game-menu').click();
+   await fixture.locator('#game-actions-popup [data-action=edit]').click();
+   await fixture.locator('#game-form').waitFor();
+   assert.ok(await fixture.locator('#game-watch').isVisible(),'Advanced launch options open when a game has tracked processes');
+   assert.equal(await fixture.locator('#game-watch').inputValue(),'Game.exe, GameHelper.exe','saved rules show when editing again');
    await fixture.close();
   }
   // v0.6.0: personal notes & ratings (editor, details, search/sort), Library Health Check, and SteamGridDB key setting.

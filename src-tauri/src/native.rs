@@ -160,6 +160,7 @@ pub(crate) fn known_game(value: &str) -> Option<&'static str> {
         ("Counter-Strike 2", &["cs2", "counterstrike2"]),
         ("Dota 2", &["dota2"]),
         ("Rocket League", &["rocketleague"]),
+        ("Fortnite", &["fortnite", "fortniteclient", "fortnitegame"]),
         (
             "Kingdom Come: Deliverance",
             &["kingdomcome", "kingdomcomedeliverance"],
@@ -1324,16 +1325,134 @@ fn discover_steam() -> (Vec<Value>, Vec<String>) {
     (games, warnings)
 }
 
+const EPIC_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
+
+fn bounded_utf8(file: &Path, limit: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(file).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("File is not a regular file.".into());
+    }
+    let bytes = crate::files::read_regular_bounded(file, limit)?;
+    String::from_utf8(bytes).map_err(|_| "Manifest is not UTF-8".into())
+}
+
+#[cfg(windows)]
+fn epic_registry_app_data_paths() -> Vec<PathBuf> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+
+    let mut paths = Vec::new();
+    let val = wide(std::ffi::OsStr::new("AppDataPath"));
+    for (hive, subkey) in [
+        (HKEY_CURRENT_USER, r"Software\Epic Games\EpicGamesLauncher"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Epic Games\EpicGamesLauncher",
+        ),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Epic Games\EpicGamesLauncher"),
+    ] {
+        let sub = wide(std::ffi::OsStr::new(subkey));
+        let mut buf = [0u16; 1024];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                hive,
+                sub.as_ptr(),
+                val.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status == 0 && bytes >= 2 {
+            let len = (bytes as usize / 2).min(buf.len());
+            if let Ok(raw) = String::from_utf16(&buf[..len]) {
+                let mut trimmed = raw.trim_end_matches('\0').trim().replace('/', "\\");
+                while trimmed.len() > 3 && trimmed.ends_with('\\') {
+                    trimmed.pop();
+                }
+                let path = PathBuf::from(&trimmed);
+                if safe_text(&trimmed, 4_000) && path.is_absolute() {
+                    add_root(&mut paths, path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+#[cfg(not(windows))]
+fn epic_registry_app_data_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 fn epic_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(windows)]
     {
+        for app_data in epic_registry_app_data_paths() {
+            add_root(&mut roots, app_data.join("Manifests"));
+        }
         let program_data = std::env::var_os("ProgramData")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
         add_root(
             &mut roots,
-            program_data.join("Epic/EpicGamesLauncher/Data/Manifests"),
+            program_data
+                .join("Epic")
+                .join("EpicGamesLauncher")
+                .join("Data")
+                .join("Manifests"),
+        );
+    }
+    roots
+}
+
+fn epic_v2_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    #[cfg(windows)]
+    {
+        for app_data in epic_registry_app_data_paths() {
+            add_root(&mut roots, app_data);
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            add_root(&mut roots, PathBuf::from(local).join("com.epicgames.eglv2"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            add_root(&mut roots, PathBuf::from(xdg).join("com.epicgames.eglv2"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            add_root(&mut roots, home.join(".local/share/com.epicgames.eglv2"));
+            add_root(
+                &mut roots,
+                home.join(".var/app/com.epicgames.launcher/data/com.epicgames.eglv2"),
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        add_root(
+            &mut roots,
+            PathBuf::from(home).join("Library/Application Support/com.epicgames.eglv2"),
         );
     }
     roots
@@ -1351,15 +1470,422 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-fn discover_epic() -> (Vec<Value>, Vec<String>) {
+#[derive(Clone, Default)]
+struct EpicV2CatalogEntry {
+    title: Option<String>,
+    is_dlc: bool,
+    is_non_game: bool,
+}
+
+#[derive(Default)]
+struct EpicV2Metadata {
+    by_ns_item: HashMap<(String, String), EpicV2CatalogEntry>,
+    by_item: HashMap<String, EpicV2CatalogEntry>,
+    by_app: HashMap<String, String>,
+}
+
+fn merge_epic_catalog_entry(
+    target: &mut EpicV2CatalogEntry,
+    title: Option<&str>,
+    is_dlc: bool,
+    is_non_game: bool,
+) {
+    if target.title.is_none() {
+        if let Some(title) = title.filter(|s| valid_title(s)) {
+            target.title = Some(title.to_string());
+        }
+    }
+    target.is_dlc |= is_dlc;
+    target.is_non_game |= is_non_game;
+}
+
+fn load_epic_v2_metadata(root: &Path) -> EpicV2Metadata {
+    let mut meta = EpicV2Metadata::default();
+    let catalog_path = root.join("cache").join("prod").join("catalog-cache.json");
+    if let Ok(text) = bounded_utf8(&catalog_path, EPIC_CATALOG_BYTES) {
+        if let Ok(doc) = serde_json::from_str::<Value>(&text) {
+            if let Some(items) = doc.get("items").and_then(Value::as_object) {
+                for (map_key, wrap) in items.iter().take(MAX_ENTRIES) {
+                    let item = wrap.get("item").unwrap_or(wrap);
+                    let item_id = match field(item, "id") {
+                        "" => map_key.as_str(),
+                        id => id,
+                    };
+                    if item_id.is_empty() {
+                        continue;
+                    }
+                    let ns = field(item, "namespace");
+                    let title = field(item, "title");
+                    let has_main_game = item.get("mainGameItem").is_some_and(|v| !v.is_null());
+                    let cats: Vec<String> = item
+                        .get("categories")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| c.get("path").and_then(Value::as_str))
+                        .map(str::to_ascii_lowercase)
+                        .collect();
+                    let has_games = cats.iter().any(|c| c == "games" || c.starts_with("games/"));
+                    let has_dlc_cat = cats.iter().any(|c| {
+                        c == "dlc"
+                            || c.starts_with("dlc/")
+                            || c == "addons"
+                            || c.starts_with("addons/")
+                    });
+                    let has_engine_or_plugin = cats.iter().any(|c| {
+                        c == "engines"
+                            || c.starts_with("engines/")
+                            || c == "plugins"
+                            || c.starts_with("plugins/")
+                    });
+                    let is_dlc = has_main_game || (has_dlc_cat && !has_games);
+                    let is_non_game = (has_engine_or_plugin || has_dlc_cat) && !has_games;
+
+                    let item_key = item_id.to_ascii_lowercase();
+                    merge_epic_catalog_entry(
+                        meta.by_item.entry(item_key.clone()).or_default(),
+                        Some(title),
+                        is_dlc,
+                        is_non_game,
+                    );
+                    if !ns.is_empty() {
+                        merge_epic_catalog_entry(
+                            meta.by_ns_item
+                                .entry((ns.to_ascii_lowercase(), item_key))
+                                .or_default(),
+                            Some(title),
+                            is_dlc,
+                            is_non_game,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let account_dir = root.join("cache").join("prod").join("account");
+    if let Ok((entries, _)) = entries_at(&account_dir, 8) {
+        for account in entries {
+            if !account
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink())
+            {
+                continue;
+            }
+            let lib_path = account.path().join("library-cache.json");
+            let Ok(text) = bounded_utf8(&lib_path, MANIFEST_BYTES) else {
+                continue;
+            };
+            let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(items) = doc.get("items").and_then(Value::as_array) else {
+                continue;
+            };
+            for entry in items.iter().take(MAX_ENTRIES) {
+                let title = field(entry, "title");
+                let record_type = field(entry, "recordType");
+                let entry_is_dlc = matches!(
+                    record_type.to_ascii_uppercase().as_str(),
+                    "DLC" | "ADDON" | "ADD_ON"
+                );
+                let Some(app) = entry.get("appId") else {
+                    continue;
+                };
+                let ns = field(app, "namespaceId");
+                let item_id = field(app, "itemId");
+                let app_name = field(app, "appName");
+                if !item_id.is_empty() {
+                    let item_key = item_id.to_ascii_lowercase();
+                    merge_epic_catalog_entry(
+                        meta.by_item.entry(item_key.clone()).or_default(),
+                        Some(title),
+                        entry_is_dlc,
+                        false,
+                    );
+                    if !ns.is_empty() {
+                        merge_epic_catalog_entry(
+                            meta.by_ns_item
+                                .entry((ns.to_ascii_lowercase(), item_key))
+                                .or_default(),
+                            Some(title),
+                            entry_is_dlc,
+                            false,
+                        );
+                    }
+                }
+                if valid_title(title) && !app_name.is_empty() {
+                    meta.by_app
+                        .entry(app_name.to_ascii_lowercase())
+                        .or_insert_with(|| title.to_string());
+                }
+            }
+        }
+    }
+    meta
+}
+
+fn epic_v2_v1_item_title(root: &Path, install_id: &str) -> Option<String> {
+    if !valid_app_id(install_id) {
+        return None;
+    }
+    let path = root
+        .join("import-scan")
+        .join("v1-items")
+        .join(format!("{install_id}.item"));
+    let text = bounded_utf8(&path, MANIFEST_BYTES).ok()?;
+    let metadata: Value = serde_json::from_str(&text).ok()?;
+    let name = field(&metadata, "DisplayName");
+    valid_title(name).then(|| name.to_string())
+}
+
+fn is_epic_v2_tombstone(entry: &Value) -> bool {
+    if ["removed", "deleted", "tombstone", "uninstalled"]
+        .iter()
+        .any(|k| entry.get(k).and_then(Value::as_bool) == Some(true))
+    {
+        return true;
+    }
+    if ["removedAt", "deletedAt", "uninstalledAt"]
+        .iter()
+        .any(|k| entry.get(k).is_some_and(|v| !v.is_null()))
+    {
+        return true;
+    }
+    if ["op", "type", "action", "kind", "status", "state"]
+        .iter()
+        .any(|k| {
+            matches!(
+                field(entry, k).to_ascii_lowercase().as_str(),
+                "remove"
+                    | "removed"
+                    | "delete"
+                    | "deleted"
+                    | "tombstone"
+                    | "uninstall"
+                    | "uninstalled"
+            )
+        })
+    {
+        return true;
+    }
+    field(entry, "dir").is_empty()
+        && field(entry, "artifactId").is_empty()
+        && field(entry, "appName").is_empty()
+}
+
+fn insert_epic_game(games: &mut HashMap<String, Value>, id: &str, game: Value) {
+    let key = id.to_ascii_lowercase();
+    let has_exe = game.get("executable").is_some_and(|v| !v.is_null());
+    match games.get_mut(&key) {
+        Some(existing) => {
+            if existing.get("executable").is_none_or(Value::is_null) && has_exe {
+                *existing = game;
+            }
+        }
+        None => {
+            games.insert(key, game);
+        }
+    }
+}
+
+fn build_epic_game_record(
+    id: &str,
+    name: &str,
+    directory: PathBuf,
+    executable: Option<PathBuf>,
+    namespace: &str,
+    item_id: &str,
+) -> Value {
+    let launch_id = if valid_app_id(namespace) && valid_app_id(item_id) {
+        format!("{namespace}:{item_id}:{id}")
+    } else {
+        id.to_string()
+    };
+    let uri = format!(
+        "com.epicgames.launcher://apps/{}?action=launch&silent=true",
+        percent_encode(&launch_id)
+    );
+    json!({
+        "name": name,
+        "source": "epic",
+        "source_id": id,
+        "install_path": directory,
+        "executable": executable,
+        "launch_uri": uri,
+        "tags": []
+    })
+}
+
+fn discover_epic_v2_at(
+    root: &Path,
+    games: &mut HashMap<String, Value>,
+    warnings: &mut Vec<String>,
+) {
+    let log_path = root.join("installations.jsonl");
+    match fs::symlink_metadata(&log_path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            warnings.push(format!("Epic installations.jsonl: {err}"));
+            return;
+        }
+    }
+    let text = match bounded_utf8(&log_path, MANIFEST_BYTES) {
+        Ok(text) => text,
+        Err(error) => {
+            warnings.push(format!("Epic installations.jsonl: {error}"));
+            return;
+        }
+    };
+
+    let mut live: HashMap<String, Value> = HashMap::new();
+    let mut warned_parse = false;
+    let mut processed = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if processed >= MAX_ENTRIES {
+            warnings.push("Epic installations log reached its entry limit.".into());
+            break;
+        }
+        processed += 1;
+        let entry: Value = match serde_json::from_str(line) {
+            Ok(val) => val,
+            Err(error) => {
+                if !warned_parse {
+                    warnings.push(format!("Epic installations.jsonl: {error}"));
+                    warned_parse = true;
+                }
+                continue;
+            }
+        };
+        if !entry.is_object() {
+            continue;
+        }
+        let install_id = field(&entry, "installationId");
+        if !install_id.is_empty() {
+            if is_epic_v2_tombstone(&entry) {
+                live.remove(install_id);
+            } else {
+                live.insert(install_id.to_string(), entry);
+            }
+        } else if is_epic_v2_tombstone(&entry) {
+            let key = match field(&entry, "id") {
+                "" => field(&entry, "key"),
+                id => id,
+            };
+            if !key.is_empty() {
+                live.remove(key);
+            }
+        }
+    }
+
+    if live.is_empty() {
+        return;
+    }
+
+    let meta = load_epic_v2_metadata(root);
+    for (install_id, record) in live {
+        let id = match field(&record, "artifactId") {
+            "" => field(&record, "appName"),
+            id => id,
+        };
+        let install = match field(&record, "dir") {
+            "" => field(&record, "installLocation"),
+            dir => dir,
+        };
+        if !valid_app_id(id) {
+            continue;
+        }
+        let Some(directory) = safe_installed_dir(install) else {
+            continue;
+        };
+        if record.get("complete").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        if [
+            "bIsIncompleteInstall",
+            "bNeedsValidation",
+            "bIsDlc",
+            "isDlc",
+            "isIncomplete",
+        ]
+        .iter()
+        .any(|key| record.get(key).and_then(Value::as_bool) == Some(true))
+        {
+            continue;
+        }
+        if !field(&record, "hostInstallationId").is_empty() {
+            continue;
+        }
+        let parent = field(&record, "mainGameAppName");
+        if !parent.is_empty() && parent != id {
+            continue;
+        }
+        let namespace = field(&record, "namespace");
+        if namespace.eq_ignore_ascii_case("ue") {
+            continue;
+        }
+        let item_id = field(&record, "itemId");
+        let catalog = (!namespace.is_empty() && !item_id.is_empty())
+            .then(|| {
+                meta.by_ns_item
+                    .get(&(namespace.to_ascii_lowercase(), item_id.to_ascii_lowercase()))
+            })
+            .flatten()
+            .or_else(|| {
+                (!item_id.is_empty())
+                    .then(|| meta.by_item.get(&item_id.to_ascii_lowercase()))
+                    .flatten()
+            });
+        if catalog.is_some_and(|c| c.is_dlc || c.is_non_game) {
+            continue;
+        }
+
+        let name = catalog
+            .and_then(|c| c.title.clone())
+            .or_else(|| meta.by_app.get(&id.to_ascii_lowercase()).cloned())
+            .or_else(|| {
+                record
+                    .get("displayName")
+                    .or_else(|| record.get("title"))
+                    .and_then(Value::as_str)
+                    .filter(|s| valid_title(s))
+                    .map(str::to_owned)
+            })
+            .or_else(|| epic_v2_v1_item_title(root, &install_id))
+            .or_else(|| {
+                let folder = filename(&directory);
+                known_game(&folder)
+                    .map(str::to_owned)
+                    .or_else(|| clean_product_folder(&folder))
+            })
+            .or_else(|| valid_title(id).then(|| id.to_string()));
+        let Some(name) = name else {
+            continue;
+        };
+
+        let executable = contained_file(&directory, field(&record, "launchExecutable"));
+        let game = build_epic_game_record(id, &name, directory, executable, namespace, item_id);
+        insert_epic_game(games, id, game);
+    }
+}
+
+fn discover_epic_at(v1_roots: &[PathBuf], v2_roots: &[PathBuf]) -> (Vec<Value>, Vec<String>) {
     let mut games = HashMap::<String, Value>::new();
     let mut warnings = Vec::new();
+    for root in v2_roots {
+        discover_epic_v2_at(root, &mut games, &mut warnings);
+    }
     let mut budget = MAX_ENTRIES;
-    for root in epic_roots() {
+    for root in v1_roots {
         if budget == 0 {
             break;
         }
-        let Ok((entries, truncated)) = entries_at(&root, budget) else {
+        let Ok((entries, truncated)) = entries_at(root, budget) else {
             continue;
         };
         budget -= entries.len();
@@ -1405,31 +1931,17 @@ fn discover_epic() -> (Vec<Value>, Vec<String>) {
                 field(&metadata, "CatalogNamespace"),
                 field(&metadata, "CatalogItemId"),
             );
-            let launch_id = if valid_app_id(namespace) && valid_app_id(item_id) {
-                format!("{namespace}:{item_id}:{id}")
-            } else {
-                id.to_string()
-            };
-            let uri = format!(
-                "com.epicgames.launcher://apps/{}?action=launch&silent=true",
-                percent_encode(&launch_id)
-            );
-            let game = json!({"name":name,"source":"epic","source_id":id,"install_path":directory,
-                "executable":executable,"launch_uri":uri,"tags":[]});
-            match games.get_mut(id) {
-                Some(existing) => {
-                    if existing.get("executable").is_none_or(Value::is_null) && executable.is_some()
-                    {
-                        *existing = game;
-                    }
-                }
-                None => {
-                    games.insert(id.to_string(), game);
-                }
-            }
+            let game = build_epic_game_record(id, name, directory, executable, namespace, item_id);
+            insert_epic_game(&mut games, id, game);
         }
     }
     (games.into_values().collect(), warnings)
+}
+
+fn discover_epic() -> (Vec<Value>, Vec<String>) {
+    let v1_roots = epic_roots();
+    let v2_roots = epic_v2_roots();
+    discover_epic_at(&v1_roots, &v2_roots)
 }
 
 fn gog_roots() -> Vec<PathBuf> {
@@ -5887,6 +6399,338 @@ mod tests {
         );
         assert_eq!(issues[1]["id"], "g-no-cover");
         assert_eq!(issues[1]["problems"], json!(["missing_cover"]));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn epic_v2_replays_installations_log_and_resolves_titles_and_uris() {
+        let root = std::env::temp_dir().join(format!("orbit-epic-v2-{}", uuid::Uuid::new_v4()));
+        let egl_v2 = root.join("com.epicgames.eglv2");
+        let fortnite_dir = root.join("Games").join("Fortnite");
+        let fortnite_exe_rel = Path::new("FortniteGame/Binaries/Win64/FortniteBootstrapper.exe");
+        let rocket_dir = root.join("Games").join("rocketleague");
+        let rocket_exe_rel = Path::new("Binaries/Win64/Launcher.exe");
+        let lib_game_dir = root.join("Games").join("alanwake2");
+        let v1_game_dir = root.join("Games").join("hades");
+        let folder_game_dir = root.join("Games").join("My_Awesome_Game");
+
+        std::fs::create_dir_all(fortnite_dir.join("FortniteGame/Binaries/Win64")).unwrap();
+        std::fs::write(fortnite_dir.join(fortnite_exe_rel), b"fixture").unwrap();
+        std::fs::create_dir_all(rocket_dir.join("Binaries/Win64")).unwrap();
+        std::fs::write(rocket_dir.join(rocket_exe_rel), b"fixture").unwrap();
+        std::fs::create_dir_all(&lib_game_dir).unwrap();
+        std::fs::write(lib_game_dir.join("AlanWake2.exe"), b"fixture").unwrap();
+        std::fs::create_dir_all(&v1_game_dir).unwrap();
+        std::fs::write(v1_game_dir.join("Hades.exe"), b"fixture").unwrap();
+        std::fs::create_dir_all(&folder_game_dir).unwrap();
+        std::fs::write(folder_game_dir.join("Game.exe"), b"fixture").unwrap();
+
+        let prod_cache = egl_v2.join("cache").join("prod");
+        let acct_cache = prod_cache.join("account").join("acct1");
+        let v1_items = egl_v2.join("import-scan").join("v1-items");
+        std::fs::create_dir_all(&acct_cache).unwrap();
+        std::fs::create_dir_all(&v1_items).unwrap();
+
+        std::fs::write(
+            prod_cache.join("catalog-cache.json"),
+            json!({
+                "schemaVersion": 1,
+                "locale": "en",
+                "items": {
+                    "4fe75bbc5a674f4f9b356b5c90567da5": {
+                        "item": {
+                            "id": "4fe75bbc5a674f4f9b356b5c90567da5",
+                            "namespace": "fn",
+                            "title": "Fortnite",
+                            "categories": [{"path": "games"}, {"path": "applications"}],
+                            "mainGameItem": null
+                        }
+                    },
+                    "530145df28a24424923f5828cc9031a1": {
+                        "item": {
+                            "id": "530145df28a24424923f5828cc9031a1",
+                            "namespace": "9773aa1aa54f4f7b80e44bef04986cea",
+                            "title": "Rocket League®",
+                            "categories": [{"path": "public"}, {"path": "games"}],
+                            "mainGameItem": null
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            acct_cache.join("library-cache.json"),
+            json!({
+                "items": [{
+                    "appId": {
+                        "namespaceId": "ns-aw2",
+                        "itemId": "item-aw2",
+                        "appName": "CodenameAW2"
+                    },
+                    "recordType": "APPLICATION",
+                    "title": "Alan Wake 2"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            v1_items.join("INST_V1.item"),
+            json!({
+                "DisplayName": "Hades",
+                "AppName": "HadesApp"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let lines = [
+            json!({"version": 1, "writtenAt": "2026-11-26T00:19:08Z", "entries": 6}).to_string(),
+            json!({
+                "installationId": "483E17943F87B85D4C9F379D1100E0BF",
+                "complete": false,
+                "dir": fortnite_dir,
+                "namespace": "fn",
+                "itemId": "4fe75bbc5a674f4f9b356b5c90567da5",
+                "artifactId": "Fortnite",
+                "launchExecutable": "FortniteGame/Binaries/Win64/FortniteBootstrapper.exe"
+            })
+            .to_string(),
+            json!({
+                "installationId": "483E17943F87B85D4C9F379D1100E0BF",
+                "complete": true,
+                "dir": fortnite_dir,
+                "namespace": "fn",
+                "itemId": "4fe75bbc5a674f4f9b356b5c90567da5",
+                "artifactId": "Fortnite",
+                "launchExecutable": "FortniteGame/Binaries/Win64/FortniteBootstrapper.exe"
+            })
+            .to_string(),
+            json!({
+                "installationId": "0AFEEF7044301B416E83849534677502",
+                "complete": true,
+                "dir": rocket_dir,
+                "namespace": "9773aa1aa54f4f7b80e44bef04986cea",
+                "itemId": "530145df28a24424923f5828cc9031a1",
+                "artifactId": "Sugar",
+                "launchExecutable": "Binaries/Win64/Launcher.exe"
+            })
+            .to_string(),
+            json!({
+                "installationId": "INST_AW2",
+                "complete": true,
+                "dir": lib_game_dir,
+                "namespace": "ns-aw2",
+                "itemId": "item-aw2",
+                "artifactId": "CodenameAW2",
+                "launchExecutable": "AlanWake2.exe"
+            })
+            .to_string(),
+            json!({
+                "installationId": "INST_V1",
+                "complete": true,
+                "dir": v1_game_dir,
+                "namespace": "ns-hades",
+                "itemId": "item-hades",
+                "artifactId": "HadesApp",
+                "launchExecutable": "Hades.exe"
+            })
+            .to_string(),
+            json!({
+                "installationId": "INST_FOLDER",
+                "complete": true,
+                "dir": folder_game_dir,
+                "namespace": "ns-folder",
+                "itemId": "item-folder",
+                "artifactId": "CodenameZ",
+                "launchExecutable": "Game.exe"
+            })
+            .to_string(),
+        ];
+        std::fs::write(egl_v2.join("installations.jsonl"), lines.join("\n")).unwrap();
+
+        let (games, warnings) = discover_epic_at(&[], &[egl_v2]);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(games.len(), 5);
+
+        let by_id: HashMap<&str, &Value> =
+            games.iter().map(|g| (field(g, "source_id"), g)).collect();
+
+        let fn_game = by_id["Fortnite"];
+        assert_eq!(fn_game["name"], "Fortnite");
+        assert_eq!(fn_game["source"], "epic");
+        assert_eq!(
+            fn_game["launch_uri"],
+            "com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true"
+        );
+        assert!(fn_game["executable"]
+            .as_str()
+            .unwrap()
+            .ends_with("FortniteBootstrapper.exe"));
+
+        let rl_game = by_id["Sugar"];
+        assert_eq!(rl_game["name"], "Rocket League®");
+        assert_eq!(by_id["CodenameAW2"]["name"], "Alan Wake 2");
+        assert_eq!(by_id["HadesApp"]["name"], "Hades");
+        assert_eq!(by_id["CodenameZ"]["name"], "My Awesome Game");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn epic_v2_skips_tombstones_incomplete_engines_dlcs_and_untrusted_exes() {
+        let root =
+            std::env::temp_dir().join(format!("orbit-epic-v2-filter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let egl_v2 = root.join("com.epicgames.eglv2");
+        let outside_exe = root.join("outside.exe");
+        std::fs::write(&outside_exe, b"outside").unwrap();
+
+        let make_dir = |name: &str| {
+            let p = root.join("Games").join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("Game.exe"), b"fixture").unwrap();
+            p
+        };
+        let removed_bool_dir = make_dir("RemovedBool");
+        let removed_at_dir = make_dir("RemovedAt");
+        let removed_op_dir = make_dir("RemovedOp");
+        let incomplete_dir = make_dir("Incomplete");
+        let ue_dir = make_dir("UE_5.7");
+        let engine_cat_dir = make_dir("EngineCat");
+        let dlc_cat_dir = make_dir("DlcCat");
+        let dlc_host_dir = make_dir("DlcHost");
+        let traversal_dir = make_dir("SafeGame");
+        let missing_dir = root.join("Games").join("DoesNotExist");
+
+        let prod_cache = egl_v2.join("cache").join("prod");
+        let acct_cache = prod_cache.join("account").join("acct1");
+        std::fs::create_dir_all(&acct_cache).unwrap();
+
+        std::fs::write(
+            prod_cache.join("catalog-cache.json"),
+            json!({
+                "items": {
+                    "item-engine": {
+                        "item": {
+                            "id": "item-engine",
+                            "namespace": "custom",
+                            "title": "Unreal Engine",
+                            "categories": [{"path": "engines/ue5"}, {"path": "engines"}],
+                            "mainGameItem": null
+                        }
+                    },
+                    "item-dlc-cat": {
+                        "item": {
+                            "id": "item-dlc-cat",
+                            "namespace": "custom",
+                            "title": "Season Pass",
+                            "categories": [{"path": "addons"}],
+                            "mainGameItem": {"id": "parent-game"}
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let lines = [
+            json!({"version": 1, "entries": 12}).to_string(),
+            "{not valid json".to_string(),
+            json!({"installationId": "REM_BOOL", "complete": true, "dir": removed_bool_dir, "namespace": "ns", "itemId": "i1", "artifactId": "RemBool", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "REM_BOOL", "removed": true}).to_string(),
+            json!({"installationId": "REM_AT", "complete": true, "dir": removed_at_dir, "namespace": "ns", "itemId": "i2", "artifactId": "RemAt", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "REM_AT", "removedAt": "2026-12-01T00:00:00Z"}).to_string(),
+            json!({"installationId": "REM_OP", "complete": true, "dir": removed_op_dir, "namespace": "ns", "itemId": "i3", "artifactId": "RemOp", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "REM_OP", "op": "remove"}).to_string(),
+            json!({"installationId": "INCOMP", "complete": false, "dir": incomplete_dir, "namespace": "ns", "itemId": "i4", "artifactId": "IncompApp", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "UE_NS", "complete": true, "dir": ue_dir, "namespace": "ue", "itemId": "i5", "artifactId": "UE_5.7", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "ENG_CAT", "complete": true, "dir": engine_cat_dir, "namespace": "custom", "itemId": "item-engine", "artifactId": "EngineApp", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "DLC_CAT", "complete": true, "dir": dlc_cat_dir, "namespace": "custom", "itemId": "item-dlc-cat", "artifactId": "SeasonPass", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "DLC_HOST", "complete": true, "dir": dlc_host_dir, "namespace": "custom", "itemId": "i6", "artifactId": "SubPack", "hostInstallationId": "PARENT", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "MISSING", "complete": true, "dir": missing_dir, "namespace": "ns", "itemId": "i7", "artifactId": "GoneApp", "launchExecutable": "Game.exe"}).to_string(),
+            json!({"installationId": "TRAV", "complete": true, "dir": traversal_dir, "namespace": "ns", "itemId": "i8", "artifactId": "SafeGame", "launchExecutable": "../../outside.exe"}).to_string(),
+        ];
+        std::fs::write(egl_v2.join("installations.jsonl"), lines.join("\n")).unwrap();
+
+        let (games, warnings) = discover_epic_at(&[], &[egl_v2]);
+        assert_eq!(warnings.len(), 1, "expected 1 parse warning: {warnings:?}");
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0]["source_id"], "SafeGame");
+        assert!(games[0]["executable"].is_null());
+        assert_eq!(
+            games[0]["launch_uri"],
+            "com.epicgames.launcher://apps/ns%3Ai8%3ASafeGame?action=launch&silent=true"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn epic_v1_and_v2_deduplicate_by_app_name_case_insensitively() {
+        let root = std::env::temp_dir().join(format!("orbit-epic-dedup-{}", uuid::Uuid::new_v4()));
+        let v1_dir = root.join("v1-manifests");
+        let v2_dir = root.join("eglv2");
+        let game_dir = root.join("Games").join("Fortnite");
+        std::fs::create_dir_all(&v1_dir).unwrap();
+        std::fs::create_dir_all(&v2_dir).unwrap();
+        std::fs::create_dir_all(game_dir.join("FortniteGame/Binaries/Win64")).unwrap();
+        std::fs::write(
+            game_dir.join("FortniteGame/Binaries/Win64/FortniteBootstrapper.exe"),
+            b"fixture",
+        )
+        .unwrap();
+
+        std::fs::write(
+            v2_dir.join("installations.jsonl"),
+            [
+                json!({"version": 1, "entries": 1}).to_string(),
+                json!({
+                    "installationId": "ID1",
+                    "complete": true,
+                    "dir": game_dir,
+                    "namespace": "fn",
+                    "itemId": "4fe75bbc5a674f4f9b356b5c90567da5",
+                    "artifactId": "fortnite",
+                    "launchExecutable": "Missing.exe"
+                })
+                .to_string(),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        std::fs::write(
+            v1_dir.join("fn.item"),
+            json!({
+                "AppName": "Fortnite",
+                "DisplayName": "Fortnite",
+                "InstallLocation": game_dir,
+                "LaunchExecutable": "FortniteGame/Binaries/Win64/FortniteBootstrapper.exe",
+                "CatalogNamespace": "fn",
+                "CatalogItemId": "4fe75bbc5a674f4f9b356b5c90567da5",
+                "bIsIncompleteInstall": false,
+                "bNeedsValidation": false,
+                "bIsDlc": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (games, warnings) = discover_epic_at(&[v1_dir], &[v2_dir]);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0]["source_id"], "Fortnite");
+        assert!(games[0]["executable"]
+            .as_str()
+            .unwrap()
+            .ends_with("FortniteBootstrapper.exe"));
 
         let _ = std::fs::remove_dir_all(root);
     }

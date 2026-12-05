@@ -2,6 +2,11 @@
 
 This changelog covers the changes users receive with Orbit's Windows desktop releases. **Starting with 0.3.4, native Rust/Tauri 2 is the sole Orbit Launcher application** (Electron has been retired and removed). Starting with **0.3.6**, in-app updates verify Ed25519 signatures via GitHub Releases (`latest.json`), while manual installers remain Authenticode-unsigned. Release files appear on [GitHub Releases](https://github.com/j5bak928-a11y/orbit-game-launcher/releases); check the version and `SHA256SUMS.txt` before installing.
 
+## 0.7.2 — Epic Games Launcher v2 Discovery
+
+- **Epic Games Launcher v2 support:** Scan now reads Epic Games Launcher v2 (`com.epicgames.eglv2`) via the Windows `AppDataPath` registry key and `%LOCALAPPDATA%\com.epicgames.eglv2\installations.jsonl`, restoring automatic discovery for Fortnite and all other Epic Games titles after Epic's v2 launcher migration (while continuing to support legacy v1 `.item` manifests).
+- **Accurate Epic titles & filtering:** Resolves real display names from Epic's local catalog and library caches (`catalog-cache.json`, `library-cache.json`, and migrated `v1-items`), replays append-only installation updates/removals, and skips uninstalled tombstones, incomplete installs, DLCs, and Unreal Engine entries.
+
 ## 0.7.1 — Faster Library, Cached Thumbnails & Playing Button Fix
 
 - **Async artwork & cached poster thumbnails:** Local artwork now serves asynchronously over `orbit-art://` with `Cache-Control: immutable` browser caching, and grid/list/controller cards load display-sized `420×630` thumbnails cached in a separate `artwork-thumbs` folder (outside `artwork/` so backups and Library Health Check stay untouched) while Game Details and Overview heroes keep full-resolution art.

@@ -1203,7 +1203,7 @@ function openGameActions(trigger,point=null){
  menu.querySelector('[role=menuitem],[role=menuitemradio]')?.focus({preventScroll:true});
 }
 function openModal(type,meta={}){hideStatisticsTooltip();pauseDesktopPadEntry();closeGameActions();if(!state.modal){modalReturnFocus=document.activeElement;modalReturnFocusAction=modalReturnFocus?.dataset.action?{action:modalReturnFocus.dataset.action,id:modalReturnFocus.dataset.id,kind:['card-open-trigger','row-open-trigger','continue-open-trigger','game-menu','hero-detail'].find(name=>modalReturnFocus.classList.contains(name))}:null;}state.modal={type,...meta};renderModal()}
-const WHATS_NEW_VERSION='0.7.1';
+const WHATS_NEW_VERSION='0.7.2';
 const WHATS_NEW_KEY='orbit.whatsNew.lastAcknowledgedVersion';
 let whatsNewPending=false;
 function markWhatsNewSeen(){
@@ -1227,9 +1227,11 @@ function whatsNewDialog(){
  const points=(items)=>items.map(item=>`<li>${tr(item)}</li>`).join('');
  return `<div class="dialog-scrim" data-action="scrim"><section class="dialog wide whats-new-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="whats-new-intro">
  <div class="whats-new-header"><span class="whats-new-eyebrow">${ic('sparkles',15)} ORBIT · v${WHATS_NEW_VERSION}</span><button class="ghost-btn whats-new-close" data-action="close-modal" aria-label="${tr('Close release notes')}">${ic('close',20)}</button>
- <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.7.1')}</p></div>
+ <h2 id="dialog-title">${tr("What's new in Orbit")}</h2><p id="whats-new-intro">${tr('Highlights from 0.2.7 through 0.7.2')}</p></div>
  <div class="whats-new-content">
- <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.7.1 — New')}</span><h3>${tr('Faster library, cached thumbnails and cleaner Playing state')}</h3></div>
+ <section class="whats-new-version"><div class="whats-new-section-head"><span class="whats-new-chip">${tr('0.7.2 — New')}</span><h3>${tr('Epic Games Launcher v2 discovery')}</h3></div>
+ <ul>${points(['Scan now finds Fortnite and other games installed through Epic Games Launcher v2 alongside legacy Epic manifests.','Epic v2 scans resolve real game titles from local Epic caches and skip uninstalled entries, incomplete installs, DLCs and Unreal Engine.'])}</ul></section>
+ <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.7.1</span><h3>${tr('Faster library, cached thumbnails and cleaner Playing state')}</h3></div>
  <ul>${points(['Poster covers now load asynchronously with browser caching and display-sized thumbnails for smoother scrolling and lower memory use.','Faster game sorting, filtering, storefront discovery, online cover lookups and SQLite storage.','Fixed the poster card Playing and Starting button icon and status styling while a game is running.'])}</ul></section>
  <section class="whats-new-version whats-new-history"><div class="whats-new-section-head"><span class="whats-new-chip">0.7.0</span><h3>${tr('More stores, accurate playtime and automatic backups')}</h3></div>
  <ul>${points(['Choose which processes count as playing a game, so games started through another launcher or a mod manager track playtime correctly.','Scan now also finds games from the EA app, Ubisoft Connect, Amazon Games and itch.io.','Automatic backups save your library to a folder you choose, daily or weekly, and keep the newest copies.','Orbit stays readable with Windows High Contrast themes.'])}</ul></section>

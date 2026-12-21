@@ -1057,6 +1057,7 @@ function handleOrbitEvent(event){
   const oldLanguage=state.settings?.language||'system';
   state.settings=event.settings;setupTheme();
   if((event.settings?.language||'system')!==oldLanguage){applyLanguage(event.settings.language);if(!window.OrbitI18n)redrawForLanguage();}
+  const backupStatus=document.querySelector('.auto-backup-last');if(backupStatus)backupStatus.innerHTML=autoBackupStatus(state.settings);
   controllerMode?.update();
  }
  if(event.type==='updateStatus'){state.updateStatus=event.status;syncUpdateUi();controllerMode?.update();if(event.status?.state==='ready'&&event.status.version&&notifiedUpdateReadyVersion!==event.status.version){notifiedUpdateReadyVersion=event.status.version;toast(t('Update v{version} is ready to install.',{version:event.status.version}));}}
@@ -1064,13 +1065,16 @@ function handleOrbitEvent(event){
  if(event.type==='toggleControllerMode')Promise.resolve().then(toggleControllerMode).catch(error=>toast(error.message,true));
  if(event.type==='error')toast(event.message,true);
 }
+function autoBackupStatus(s){
+ const last=s.autoBackupLastAt?tr('Last backup: {date}',{date:recentDate(s.autoBackupLastAt)}):tr('No automatic backup yet.');
+ return s.autoBackupLastError?`${last}<br><span class="auto-backup-error">${tr('The latest attempt failed: {error}',{error:s.autoBackupLastError})}</span>`:last;
+}
 // Scheduled backups (Settings > Library backup): folder, on/off, schedule, copies kept.
 function autoBackupRows(s){
  const folder=String(s.autoBackupFolder||''),keep=Number(s.autoBackupKeep)||5,keeps=[...new Set([3,5,10,20,keep])].sort((a,b)=>a-b);
- const last=s.autoBackupLastAt?tr('Last backup: {date}',{date:recentDate(s.autoBackupLastAt)}):tr('No automatic backup yet.');
  return `<div class="setting-row"><div><div class="setting-name">${tr('Automatic backups')}</div><div class="setting-help">${tr('Save a portable backup to a folder you choose, such as a second drive or a OneDrive folder, and keep the newest copies.')}</div></div><button class="switch ${s.autoBackupEnabled&&folder?'on':''}" data-action="setting-toggle" data-key="autoBackupEnabled" role="switch" aria-checked="${!!(s.autoBackupEnabled&&folder)}" aria-label="${tr('Automatic backups')}" ${folder?'':'disabled'}></button></div>
  <div class="setting-row"><div><div class="setting-name">${tr('Backup folder')}</div><div class="setting-help auto-backup-folder">${folder?esc(folder):tr('Choose a folder to turn on automatic backups.')}</div></div><div class="setting-control"><button class="secondary-btn" data-action="choose-backup-folder">${ic('folder',15)} ${tr('Choose folder')}</button></div></div>
- <div class="setting-row"><div><div class="setting-name">${tr('Backup schedule')}</div><div class="setting-help auto-backup-last">${last}</div></div><div class="setting-control" style="display:flex;flex-wrap:wrap;gap:7px"><div class="select-wrap"><select id="auto-backup-frequency" aria-label="${tr('Backup schedule')}"><option value="daily" ${s.autoBackupFrequency==='daily'?'selected':''}>${tr('Daily')}</option><option value="weekly" ${s.autoBackupFrequency!=='daily'?'selected':''}>${tr('Weekly')}</option></select></div><div class="select-wrap"><select id="auto-backup-keep" aria-label="${tr('Backups to keep')}">${keeps.map(n=>`<option value="${n}" ${n===keep?'selected':''}>${tr('Keep {count}',{count:n})}</option>`).join('')}</select></div><button class="secondary-btn" data-action="backup-now" ${folder?'':'disabled'}>${tr('Back up now')}</button></div></div>`;
+ <div class="setting-row"><div><div class="setting-name">${tr('Backup schedule')}</div><div class="setting-help auto-backup-last">${autoBackupStatus(s)}</div></div><div class="setting-control" style="display:flex;flex-wrap:wrap;gap:7px"><div class="select-wrap"><select id="auto-backup-frequency" aria-label="${tr('Backup schedule')}"><option value="daily" ${s.autoBackupFrequency==='daily'?'selected':''}>${tr('Daily')}</option><option value="weekly" ${s.autoBackupFrequency!=='daily'?'selected':''}>${tr('Weekly')}</option></select></div><div class="select-wrap"><select id="auto-backup-keep" aria-label="${tr('Backups to keep')}">${keeps.map(n=>`<option value="${n}" ${n===keep?'selected':''}>${tr('Keep {count}',{count:n})}</option>`).join('')}</select></div><button class="secondary-btn" data-action="backup-now" ${folder?'':'disabled'}>${tr('Back up now')}</button></div></div>`;
 }
 async function saveSettings(patch){
  const previousLanguage=state.settings?.language||'system';
@@ -2271,7 +2275,7 @@ async function handleAction(button,event=null){const action=button.dataset.actio
   case 'accent':await saveSettings({accent:button.dataset.color});break;
   case 'setting-toggle':{const key=button.dataset.key;await saveSettings({[key]:!state.settings[key]});break;}
   case 'choose-backup-folder':{try{const folder=await window.orbit.chooseFolder();if(folder)await saveSettings({autoBackupFolder:folder});}catch(e){toast(e.message,true)}break;}
-  case 'backup-now':{button.disabled=true;try{const result=await window.orbit.runBackupNow();toast(t('Backup saved to {path}',{path:result?.path||''}));await saveSettings({});}catch(e){toast(e.message,true)}finally{button.disabled=false}break;}
+  case 'backup-now':{button.disabled=true;try{const result=await window.orbit.runBackupNow();toast(result?.warning||t('Backup saved to {path}',{path:result?.path||''}),!!result?.warning);await saveSettings({});}catch(e){toast(e.message,true)}finally{button.disabled=false}break;}
   case 'add-folder':{try{const dir=await window.orbit.chooseFolder();if(dir){const folders=[...new Set([...state.settings.libraryFolders,dir])];await saveSettings({libraryFolders:folders});toast(t('Scan location added.'))}}catch(e){toast(e.message,true)}break;}
   case 'remove-folder':{
    const index=Number(button.dataset.index);

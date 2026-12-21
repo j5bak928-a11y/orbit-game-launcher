@@ -881,6 +881,8 @@ body:is([data-reduce-motion=true],[data-game-active=true]) #app .game-card.poste
 html[data-theme="dark"]{color-scheme:dark}
 html[data-theme="light"]{color-scheme:light}
 
+.auto-backup-error{color:#f0a3ae}
+body[data-theme=light] .auto-backup-error{color:#9f1b32}
 body[data-theme=light] .danger-btn{background:rgba(180,35,60,.08);color:#9f1b32;border-color:rgba(180,35,60,.28)}
 body[data-theme=light] .danger-btn:hover{background:rgba(180,35,60,.16)}
 body[data-theme=light] .warning-line{color:#7a4e0c;background:rgba(180,115,15,.1);border-color:rgba(180,115,15,.28)}

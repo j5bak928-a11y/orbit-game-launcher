@@ -328,22 +328,27 @@ static AUTO_BACKUP_NEXT_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 const AUTO_BACKUP_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 const AUTO_BACKUP_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
-/// Write one scheduled backup now and record when it ran. The database lock is
-/// held only while the snapshot is taken and the time is saved, not while the
+/// Write one scheduled backup now and record when it ran, or why it failed, so
+/// Settings can show it even when no window was open. The database lock is held
+/// only while the snapshot is taken and the outcome is saved, not while the
 /// archive is written.
 fn run_auto_backup(app: &tauri::AppHandle, plan: auto_backup::Plan) -> Result<Value, String> {
     let state = app.state::<OrbitState>();
     let payload = lock_or_err(&state.db, "database")?.export_json()?;
     let now = chrono::Utc::now();
-    let result = auto_backup::run(&payload, &state.artwork_dir, &plan, now)?;
-    lock_or_err(&state.db, "database")?
-        .save_settings(&json!({"autoBackupLastAt": now.to_rfc3339()}))?;
-    Ok(result)
+    let result = auto_backup::run(&payload, &state.artwork_dir, &plan, now);
+    let outcome = match &result {
+        Ok(_) => json!({"autoBackupLastAt": now.to_rfc3339(), "autoBackupLastError": ""}),
+        Err(error) => json!({"autoBackupLastError": auto_backup::storable_error(error)}),
+    };
+    let settings = lock_or_err(&state.db, "database")?.save_settings(&outcome)?;
+    emit(app, json!({"type":"settingsChanged","settings":settings}));
+    result
 }
 
 /// Called from the background loop: at most every few minutes, start a
-/// scheduled backup on its own thread when one is due. A failure is reported
-/// once and retried an hour later instead of every check.
+/// scheduled backup on its own thread when one is due. A failure is retried an
+/// hour later instead of every check, and shown only when it is a new one.
 fn maybe_auto_backup(app: &tauri::AppHandle) {
     {
         let Ok(mut next) = AUTO_BACKUP_NEXT_CHECK.lock() else {
@@ -359,7 +364,8 @@ fn maybe_auto_backup(app: &tauri::AppHandle) {
     let Ok(settings) = lock_or_err(&state.db, "database").and_then(|db| db.get_settings()) else {
         return;
     };
-    let Some(plan) = auto_backup::due(&settings, chrono::Utc::now()) else {
+    let playing = settings["performanceGuard"] == true && has_busy_game(app);
+    let Some(plan) = auto_backup::due(&settings, chrono::Utc::now(), playing) else {
         return;
     };
     if AUTO_BACKUP_RUNNING.swap(true, Ordering::SeqCst) {
@@ -370,15 +376,21 @@ fn maybe_auto_backup(app: &tauri::AppHandle) {
         let outcome = run_auto_backup(&app, plan);
         AUTO_BACKUP_RUNNING.store(false, Ordering::SeqCst);
         match outcome {
-            Ok(result) => emit(
-                &app,
-                json!({"type":"autoBackup","ok":true,"path":result["path"]}),
-            ),
+            Ok(result) => {
+                if let Some(warning) = result["warning"].as_str() {
+                    emit(
+                        &app,
+                        json!({"type":"error","message":format!("Backup saved. {warning}")}),
+                    );
+                }
+            }
             Err(error) => {
                 if let Ok(mut next) = AUTO_BACKUP_NEXT_CHECK.lock() {
                     *next = Some(Instant::now() + AUTO_BACKUP_RETRY_AFTER);
                 }
-                emit(&app, json!({"type":"error","message":error}));
+                if settings["autoBackupLastError"] != auto_backup::storable_error(&error) {
+                    emit(&app, json!({"type":"error","message":error}));
+                }
             }
         }
     });

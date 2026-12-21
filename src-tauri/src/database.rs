@@ -38,12 +38,13 @@ const MAX_COLLECTIONS: usize = 100;
 const MAX_LAUNCH_ENV: usize = 40;
 const MAX_LAUNCH_PROFILES: usize = 12;
 const MAX_BULK_IDS: usize = 5_000;
-const SETTING_KEYS: [&str; 23] = [
+const SETTING_KEYS: [&str; 24] = [
     "autoBackupEnabled",
     "autoBackupFolder",
     "autoBackupFrequency",
     "autoBackupKeep",
     "autoBackupLastAt",
+    "autoBackupLastError",
     "theme",
     "accent",
     "reduceMotion",
@@ -1235,7 +1236,7 @@ fn default_settings() -> Value {
         "controllerAutoEnter": false, "controllerAudio": false, "controllerHaptics": false,
         "steamGridDbApiKey": "",
         "autoBackupEnabled": false, "autoBackupFolder": "", "autoBackupFrequency": "weekly",
-        "autoBackupKeep": 5, "autoBackupLastAt": ""
+        "autoBackupKeep": 5, "autoBackupLastAt": "", "autoBackupLastError": ""
     })
 }
 
@@ -1976,6 +1977,7 @@ impl LibraryDatabase {
             "autoBackupFrequency",
             "autoBackupKeep",
             "autoBackupLastAt",
+            "autoBackupLastError",
         ] {
             if !valid_setting(key, &next[key]) {
                 return Err("Invalid automatic backup settings.".into());
@@ -2203,13 +2205,14 @@ fn valid_api_key(value: &Value) -> bool {
 /// Settings that belong to this PC and are never taken from a restored backup:
 /// a crafted backup must not switch on automatic backups to a folder (such as
 /// a network share) chosen by someone else, nor replace the user's API key.
-const LOCAL_ONLY_SETTINGS: [&str; 6] = [
+const LOCAL_ONLY_SETTINGS: [&str; 7] = [
     "steamGridDbApiKey",
     "autoBackupEnabled",
     "autoBackupFolder",
     "autoBackupFrequency",
     "autoBackupKeep",
     "autoBackupLastAt",
+    "autoBackupLastError",
 ];
 
 fn importable_settings(settings: &Value) -> Value {
@@ -2265,6 +2268,9 @@ fn valid_setting(key: &str, value: &Value) -> bool {
         "autoBackupKeep" => value.as_i64().is_some_and(|keep| (1..=30).contains(&keep)),
         "autoBackupLastAt" => value.as_str().is_some_and(|stamp| {
             stamp.is_empty() || chrono::DateTime::parse_from_rfc3339(stamp).is_ok()
+        }),
+        "autoBackupLastError" => value.as_str().is_some_and(|message| {
+            string_length(message) <= 1_000 && !message.chars().any(char::is_control)
         }),
         "autoBackupEnabled"
         | "reduceMotion"
@@ -3489,6 +3495,7 @@ impl LibraryDatabase {
             obj.remove("steamGridDbApiKey");
             obj.remove("autoBackupFolder");
             obj.remove("autoBackupLastAt");
+            obj.remove("autoBackupLastError");
         }
         let result = json!({
             "format": "orbit.library.v1",
@@ -5252,7 +5259,8 @@ mod tests {
                 .save_settings(&json!({
                     "autoBackupEnabled": true, "autoBackupFolder": folder,
                     "autoBackupFrequency": "daily", "autoBackupKeep": 10,
-                    "autoBackupLastAt": "2026-12-04T10:00:00+00:00"
+                    "autoBackupLastAt": "2026-12-04T10:00:00+00:00",
+                    "autoBackupLastError": "The folder is not available"
                 }))
                 .unwrap();
             assert_eq!(saved["autoBackupKeep"], 10);
@@ -5262,6 +5270,7 @@ mod tests {
                 json!({"autoBackupKeep": 0}),
                 json!({"autoBackupKeep": 31}),
                 json!({"autoBackupLastAt": "yesterday"}),
+                json!({"autoBackupLastError": 5}),
                 json!({"autoBackupEnabled": "yes"}),
             ] {
                 assert!(db.save_settings(&bad).is_err(), "{bad} must be rejected");
@@ -5269,6 +5278,7 @@ mod tests {
             let exported = db.export_json().unwrap();
             assert!(exported["settings"].get("autoBackupFolder").is_none());
             assert!(exported["settings"].get("autoBackupLastAt").is_none());
+            assert!(exported["settings"].get("autoBackupLastError").is_none());
             assert_eq!(exported["settings"]["autoBackupFrequency"], "daily");
         });
     }

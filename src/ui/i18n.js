@@ -184,6 +184,7 @@
     ["Backup schedule", "Back-upschema", "Sicherungsplan", "Fréquence des sauvegardes", "Frecuencia de copias"],
     ["Last backup: {date}", "Laatste back-up: {date}", "Letzte Sicherung: {date}", "Dernière sauvegarde : {date}", "Última copia: {date}"],
     ["No automatic backup yet.", "Nog geen automatische back-up.", "Noch keine automatische Sicherung.", "Aucune sauvegarde automatique pour l’instant.", "Aún no hay copias automáticas."],
+    ["The latest attempt failed: {error}", "De laatste poging is mislukt: {error}", "Der letzte Versuch ist fehlgeschlagen: {error}", "La dernière tentative a échoué : {error}", "El último intento falló: {error}"],
     ["Daily", "Dagelijks", "Täglich", "Quotidienne", "Diaria"],
     ["Weekly", "Wekelijks", "Wöchentlich", "Hebdomadaire", "Semanal"],
     ["Backups to keep", "Te bewaren back-ups", "Aufzubewahrende Sicherungen", "Sauvegardes à conserver", "Copias que se conservan"],

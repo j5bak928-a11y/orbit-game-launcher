@@ -1731,7 +1731,9 @@ fn discover_epic_v2_at(
             return;
         }
     }
-    let text = match bounded_utf8(&log_path, MANIFEST_BYTES) {
+    // The log is append-only, so its newest entries are last: it is replayed in
+    // full, bounded by file size rather than by a number of lines.
+    let text = match bounded_utf8(&log_path, EPIC_CATALOG_BYTES) {
         Ok(text) => text,
         Err(error) => {
             warnings.push(format!("Epic installations.jsonl: {error}"));
@@ -1741,17 +1743,11 @@ fn discover_epic_v2_at(
 
     let mut live: HashMap<String, Value> = HashMap::new();
     let mut warned_parse = false;
-    let mut processed = 0usize;
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
         }
-        if processed >= MAX_ENTRIES {
-            warnings.push("Epic installations log reached its entry limit.".into());
-            break;
-        }
-        processed += 1;
         let entry: Value = match serde_json::from_str(line) {
             Ok(val) => val,
             Err(error) => {
@@ -1787,8 +1783,11 @@ fn discover_epic_v2_at(
         return;
     }
 
+    if live.len() > MAX_ENTRIES {
+        warnings.push("Epic installations log reached its entry limit.".into());
+    }
     let meta = load_epic_v2_metadata(root);
-    for (install_id, record) in live {
+    for (install_id, record) in live.into_iter().take(MAX_ENTRIES) {
         let id = match field(&record, "artifactId") {
             "" => field(&record, "appName"),
             id => id,
@@ -4917,7 +4916,7 @@ fn activity_title_key(value: &str) -> String {
 }
 
 fn store_and_manual_alias(store: &Value, alias: &Value) -> bool {
-    if !["steam", "epic"].contains(&field(store, "source"))
+    if !FOLDER_TRACKED_SOURCES.contains(&field(store, "source"))
         || !["manual", "folder"].contains(&field(alias, "source"))
         || !Path::new(field(store, "install_path")).is_absolute()
     {
@@ -5001,8 +5000,15 @@ fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String>
         if id.is_empty() {
             continue;
         }
-        for name in watched_process_names(game) {
-            named.entry(name).or_default().insert(id.to_string());
+        let watched = watched_process_names(game);
+        if !watched.is_empty() {
+            // The rules are the complete list of what counts as playing: the
+            // game's own executable may be a mod manager or launcher that stays
+            // open, so neither it nor the install folder is matched as well.
+            for name in watched {
+                named.entry(name).or_default().insert(id.to_string());
+            }
+            continue;
         }
         let executable = field(game, "executable");
         if !executable.is_empty()
@@ -5082,7 +5088,7 @@ fn match_game_processes(games: &Value, inventory: &[PathBuf]) -> HashSet<String>
     // legitimately be installed beneath the same root, and must retain time.
     for store in games {
         let store_id = field(store, "id");
-        if !found.contains(store_id) || !["steam", "epic"].contains(&field(store, "source")) {
+        if !found.contains(store_id) || !FOLDER_TRACKED_SOURCES.contains(&field(store, "source")) {
             continue;
         }
         for alias in games {
@@ -5569,6 +5575,78 @@ mod tests {
         assert!(!has_trackable_activity_target(&[
             json!({"id":"z","name":"Z","source":"manual"})
         ]));
+    }
+
+    // Windows only: these use Windows paths, which are not absolute elsewhere.
+    #[cfg(windows)]
+    #[test]
+    fn watch_rules_replace_executable_and_install_folder_matching() {
+        let games = json!([
+            {"id":"modded","name":"Modded","source":"manual",
+             "executable":r"C:\Tools\MO2\ModOrganizer.exe","watch_processes":["Game.exe"]},
+            {"id":"store","name":"Store Game","source":"steam",
+             "install_path":r"D:\Library\Store Game","watch_processes":["Store.exe"]}
+        ]);
+        let tools = [
+            PathBuf::from(r"C:\Tools\MO2\ModOrganizer.exe"),
+            PathBuf::from(r"D:\Library\Store Game\ConfigTool.exe"),
+        ];
+        assert!(
+            match_game_processes(&games, &tools).is_empty(),
+            "an open mod manager or tool is not play time"
+        );
+        assert_eq!(
+            match_game_processes(&games, &[PathBuf::from(r"E:\Game\Game.exe")]),
+            HashSet::from(["modded".to_string()])
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_manual_copy_of_any_store_game_never_counts_playtime_twice() {
+        for source in FOLDER_TRACKED_SOURCES {
+            let games = json!([
+                {"id":"store","name":"Example","source":source,"install_path":r"D:\Library\Example"},
+                {"id":"manual","name":"Example","source":"manual","executable":r"D:\Library\Example\Example.exe"}
+            ]);
+            let running = [
+                PathBuf::from(r"D:\Library\Example\Example.exe"),
+                PathBuf::from(r"D:\Library\Example\bin\Game.exe"),
+            ];
+            assert_eq!(
+                match_game_processes(&games, &running),
+                HashSet::from(["store".to_string()]),
+                "{source}"
+            );
+            assert_eq!(
+                installation_alias_ids(&games, "manual"),
+                HashSet::from(["store".to_string()]),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn epic_v2_reads_the_newest_entries_of_a_long_log() {
+        let root = std::env::temp_dir().join(format!("orbit-epic-long-{}", uuid::Uuid::new_v4()));
+        let v2 = root.join("eglv2");
+        let old = root.join("Games").join("OldGame");
+        let new = root.join("Games").join("NewGame");
+        for dir in [&v2, &old, &new] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let entry = |id: &str, dir: &Path| {
+            json!({"installationId":id,"complete":true,"dir":dir,"artifactId":id}).to_string()
+        };
+        let mut lines = vec![entry("OldGame", &old); MAX_ENTRIES + 1];
+        lines.push(json!({"installationId":"OldGame","removed":true}).to_string());
+        lines.push(entry("NewGame", &new));
+        std::fs::write(v2.join("installations.jsonl"), lines.join("\n")).unwrap();
+        let (games, warnings) = discover_epic_at(&[], &[v2]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0]["source_id"], "NewGame");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

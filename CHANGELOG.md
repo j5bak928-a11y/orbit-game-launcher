@@ -2,6 +2,17 @@
 
 This changelog covers the changes users receive with Orbit's Windows desktop releases. **Starting with 0.3.4, native Rust/Tauri 2 is the sole Orbit Launcher application** (Electron has been retired and removed). Starting with **0.3.6**, in-app updates verify Ed25519 signatures via GitHub Releases (`latest.json`), while manual installers remain Authenticode-unsigned. Release files appear on [GitHub Releases](https://github.com/j5bak928-a11y/orbit-game-launcher/releases); check the version and `SHA256SUMS.txt` before installing.
 
+## 0.7.3 — Reliable Backups, Accurate Playtime & Wider Library
+
+- **Security:** Updated `serde_json` to resolve RUSTSEC-2026-0649, -0650 and -0659. A specially crafted `.orbit` backup file could crash Orbit when restored.
+- **Accurate playtime:** When a game lists its own processes, only those count as playing. Ubisoft Connect, Amazon Games, EA app and itch.io games that were also added by hand are no longer counted twice.
+- **Reliable backups:** "Back up now" and scheduled backups work while a game is running; the open session is included in the next backup. An old copy that cannot be deleted is a warning instead of a failed backup, Settings shows the last backup and the latest failure, and with Performance Guard on, a scheduled backup waits up to one extra day for the game to close.
+- **Updates:** Orbit keeps tracking playtime and making backups if an update installer cannot start. The portable version no longer installs a separate copy when updating; download new portable versions from GitHub Releases.
+- **Controller Mode:** Orbit also reopens after games it starts directly from an `.exe`, and the focus ring on Continue playing is no longer cut off.
+- **Library:** The cover grid uses the full width of large monitors, Collections and Select sit next to sorting, and the Filters button no longer shows an empty badge.
+- **Epic Games Launcher v2:** The launcher log is read in full (up to 8 MB), so the newest installs are found.
+- **Smaller fixes:** Hidden games no longer appear in the tray menu, exporting statistics as JSON no longer saves a CSV file, and the rating Clear button only shows when there is a rating.
+
 ## 0.7.2 — Epic Games Launcher v2 Discovery
 
 - **Epic Games Launcher v2 support:** Scan now reads Epic Games Launcher v2 (`com.epicgames.eglv2`) via the Windows `AppDataPath` registry key and `%LOCALAPPDATA%\com.epicgames.eglv2\installations.jsonl`, restoring automatic discovery for Fortnite and all other Epic Games titles after Epic's v2 launcher migration (while continuing to support legacy v1 `.item` manifests).

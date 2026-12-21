@@ -127,6 +127,7 @@ function installFixture({ count }) {
     onEvent:callback => { listeners.push(callback); return () => {}; },
   };
   window.fixture = {
+    settingsEvent(patch) { settings={...settings,...patch};emit({type:'settingsChanged',settings}); },
     nativeFullscreen(value) { fullscreen=value;emit({type:'windowState',fullscreen}); },
     counts, id:n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
     resetMetrics() { for (const key of Object.keys(counts)) counts[key] = 0; },

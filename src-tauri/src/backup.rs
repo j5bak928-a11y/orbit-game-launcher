@@ -1302,4 +1302,23 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn a_maliciously_nested_backup_is_rejected_instead_of_overflowing_the_stack() {
+        // RUSTSEC-2026-0650: nested raw-value markers bypassed serde_json's depth
+        // limit and aborted the whole process.
+        let mut nested = "1".to_string();
+        for _ in 0..60 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let root = std::env::temp_dir().join(format!("orbit-nested-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("artwork")).unwrap();
+        let file = root.join("nested.orbit");
+        fs::write(&file, gzip_bounded(nested.as_bytes()).unwrap()).unwrap();
+        assert!(import_backup(&file, &root.join("artwork")).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
 }

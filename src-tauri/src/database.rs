@@ -38,12 +38,13 @@ const MAX_COLLECTIONS: usize = 100;
 const MAX_LAUNCH_ENV: usize = 40;
 const MAX_LAUNCH_PROFILES: usize = 12;
 const MAX_BULK_IDS: usize = 5_000;
-const SETTING_KEYS: [&str; 23] = [
+const SETTING_KEYS: [&str; 24] = [
     "autoBackupEnabled",
     "autoBackupFolder",
     "autoBackupFrequency",
     "autoBackupKeep",
     "autoBackupLastAt",
+    "autoBackupLastError",
     "theme",
     "accent",
     "reduceMotion",
@@ -1235,7 +1236,7 @@ fn default_settings() -> Value {
         "controllerAutoEnter": false, "controllerAudio": false, "controllerHaptics": false,
         "steamGridDbApiKey": "",
         "autoBackupEnabled": false, "autoBackupFolder": "", "autoBackupFrequency": "weekly",
-        "autoBackupKeep": 5, "autoBackupLastAt": ""
+        "autoBackupKeep": 5, "autoBackupLastAt": "", "autoBackupLastError": ""
     })
 }
 
@@ -1976,6 +1977,7 @@ impl LibraryDatabase {
             "autoBackupFrequency",
             "autoBackupKeep",
             "autoBackupLastAt",
+            "autoBackupLastError",
         ] {
             if !valid_setting(key, &next[key]) {
                 return Err("Invalid automatic backup settings.".into());
@@ -2079,11 +2081,14 @@ impl LibraryDatabase {
 
     #[cfg(any(target_os = "windows", test))]
     pub fn tray_games(&self, active_session_ids: &[String]) -> DbResult<Value> {
-        let mut launchable = self.conn.prepare(
-            "SELECT id,name FROM games WHERE favorite = ?1 AND (?1 = 1 OR last_played_at IS NOT NULL)
-             AND (executable != '' OR launch_uri != '')
+        let mut launchable = self
+            .conn
+            .prepare(
+                "SELECT id,name FROM games WHERE hidden = 0 AND favorite = ?1
+             AND (?1 = 1 OR last_played_at IS NOT NULL) AND (executable != '' OR launch_uri != '')
              ORDER BY last_played_at DESC,name COLLATE NOCASE,id LIMIT 5",
-        ).map_err(error)?;
+            )
+            .map_err(error)?;
         let mut quick_games = |favorite: bool| {
             launchable
                 .query_map([favorite], |row| {
@@ -2203,13 +2208,14 @@ fn valid_api_key(value: &Value) -> bool {
 /// Settings that belong to this PC and are never taken from a restored backup:
 /// a crafted backup must not switch on automatic backups to a folder (such as
 /// a network share) chosen by someone else, nor replace the user's API key.
-const LOCAL_ONLY_SETTINGS: [&str; 6] = [
+const LOCAL_ONLY_SETTINGS: [&str; 7] = [
     "steamGridDbApiKey",
     "autoBackupEnabled",
     "autoBackupFolder",
     "autoBackupFrequency",
     "autoBackupKeep",
     "autoBackupLastAt",
+    "autoBackupLastError",
 ];
 
 fn importable_settings(settings: &Value) -> Value {
@@ -2265,6 +2271,9 @@ fn valid_setting(key: &str, value: &Value) -> bool {
         "autoBackupKeep" => value.as_i64().is_some_and(|keep| (1..=30).contains(&keep)),
         "autoBackupLastAt" => value.as_str().is_some_and(|stamp| {
             stamp.is_empty() || chrono::DateTime::parse_from_rfc3339(stamp).is_ok()
+        }),
+        "autoBackupLastError" => value.as_str().is_some_and(|message| {
+            string_length(message) <= 1_000 && !message.chars().any(char::is_control)
         }),
         "autoBackupEnabled"
         | "reduceMotion"
@@ -3420,6 +3429,17 @@ impl LibraryDatabase {
     /// Unfinished or invalid sessions make a full-history export impossible;
     /// report that explicitly instead of silently producing a partial backup.
     pub fn export_json(&self) -> DbResult<Value> {
+        self.export_with(false)
+    }
+
+    /// For automatic backups, which must also work while a game is running: the
+    /// session still being played is left out (its time is not in the game's
+    /// total yet either) and is included in the next backup.
+    pub fn export_finished_json(&self) -> DbResult<Value> {
+        self.export_with(true)
+    }
+
+    fn export_with(&self, skip_unfinished: bool) -> DbResult<Value> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         let game_count: i64 = tx
             .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
@@ -3434,7 +3454,7 @@ impl LibraryDatabase {
                 |r| r.get(0),
             )
             .map_err(error)?;
-        if unfinished > 0 {
+        if unfinished > 0 && !skip_unfinished {
             return Err(format!(
                 "Cannot export full session history while {unfinished} session(s) remain unfinished. Finish or recover them first."
             ));
@@ -3455,7 +3475,7 @@ impl LibraryDatabase {
         let sessions = {
             let mut statement = tx
                 .prepare(
-                    "SELECT id,game_id,started_at,finished_at,seconds FROM sessions ORDER BY started_at,id LIMIT ?1",
+                    "SELECT id,game_id,started_at,finished_at,seconds FROM sessions WHERE finished_at IS NOT NULL ORDER BY started_at,id LIMIT ?1",
                 )
                 .map_err(error)?;
             let rows = statement
@@ -3489,6 +3509,7 @@ impl LibraryDatabase {
             obj.remove("steamGridDbApiKey");
             obj.remove("autoBackupFolder");
             obj.remove("autoBackupLastAt");
+            obj.remove("autoBackupLastError");
         }
         let result = json!({
             "format": "orbit.library.v1",
@@ -3874,6 +3895,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .is_empty());
+
+            // Hidden games stay out of the quick-launch groups.
+            for id in [first_id, recent_id] {
+                db.update(id, &json!({"hidden":true})).unwrap();
+            }
+            let tray = db.tray_games(&[]).unwrap();
+            assert_eq!(tray["favorites"], json!([]));
+            assert_eq!(tray["recent"], json!([]));
         });
     }
 
@@ -5252,7 +5281,8 @@ mod tests {
                 .save_settings(&json!({
                     "autoBackupEnabled": true, "autoBackupFolder": folder,
                     "autoBackupFrequency": "daily", "autoBackupKeep": 10,
-                    "autoBackupLastAt": "2026-12-04T10:00:00+00:00"
+                    "autoBackupLastAt": "2026-12-04T10:00:00+00:00",
+                    "autoBackupLastError": "The folder is not available"
                 }))
                 .unwrap();
             assert_eq!(saved["autoBackupKeep"], 10);
@@ -5262,6 +5292,7 @@ mod tests {
                 json!({"autoBackupKeep": 0}),
                 json!({"autoBackupKeep": 31}),
                 json!({"autoBackupLastAt": "yesterday"}),
+                json!({"autoBackupLastError": 5}),
                 json!({"autoBackupEnabled": "yes"}),
             ] {
                 assert!(db.save_settings(&bad).is_err(), "{bad} must be rejected");
@@ -5269,6 +5300,7 @@ mod tests {
             let exported = db.export_json().unwrap();
             assert!(exported["settings"].get("autoBackupFolder").is_none());
             assert!(exported["settings"].get("autoBackupLastAt").is_none());
+            assert!(exported["settings"].get("autoBackupLastError").is_none());
             assert_eq!(exported["settings"]["autoBackupFrequency"], "daily");
         });
     }

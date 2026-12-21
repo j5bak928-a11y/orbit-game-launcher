@@ -307,6 +307,13 @@ const settle=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(
    await fixture.locator('[data-action=backup-now]').click();
    await fixture.locator('.auto-backup-last').filter({hasText:'Last backup'}).waitFor();
    assert.match(await fixture.locator('.auto-backup-last').textContent(),/Last backup: Today/,'Back up now updates the last backup line');
+   // A scheduled backup runs in the background: its outcome reaches an open Settings page.
+   await fixture.evaluate(()=>window.fixture.settingsEvent({autoBackupLastAt:'',autoBackupLastError:'The folder is <b>gone</b>'}));
+   await fixture.locator('.auto-backup-error').waitFor();
+   assert.match(await fixture.locator('.auto-backup-error').textContent(),/failed: The folder is <b>gone<\/b>/,'a failed scheduled backup is shown, as text');
+   await fixture.evaluate(()=>window.fixture.settingsEvent({autoBackupLastAt:new Date().toISOString(),autoBackupLastError:''}));
+   assert.match(await fixture.locator('.auto-backup-last').textContent(),/Last backup: Today/,'a finished scheduled backup updates the open page');
+   assert.equal(await fixture.locator('.auto-backup-error').count(),0,'a later success clears the failure');
    await fixture.close();
   }
   {

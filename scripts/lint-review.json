@@ -112,6 +112,22 @@
       },
       "source": "@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}",
       "reason": "Reduced-motion preferences must override component and inline animation, transition, and scrolling styles."
+    },
+    {
+      "category": "lint/complexity/noImportantStyles",
+      "location": {
+        "path": "src/ui/styles.css",
+        "start": {
+          "line": 44,
+          "column": 22
+        },
+        "end": {
+          "line": 44,
+          "column": 32
+        }
+      },
+      "source": "[hidden]{display:none!important}",
+      "reason": "The hidden attribute must win over component display values such as grid or flex; otherwise hidden controls stay visible."
     }
   ]
 }

@@ -177,6 +177,15 @@ const server = http.createServer((request, response) => {
     await page.locator('.side-update-btn.is-installing').waitFor();
     assert.equal(await page.evaluate(() => window.updateInstallCalls), 1);
 
+    // 7. Portable builds cannot replace themselves: say so and offer no check.
+    await page.evaluate(() => window.pushUpdateStatus({
+      state: 'unsupported', message: 'Automatic installation is unavailable for source and portable builds.',
+    }));
+    await page.waitForFunction(() => document.getElementById('update-status')?.textContent.includes('portable builds'));
+    assert.equal(await page.locator('#update-action-slot button').count(), 0);
+    assert.equal(await page.locator('#update-shortcut button').count(), 0);
+    assert.equal(await page.locator('[data-key="autoUpdates"]').isDisabled(), true);
+
     assert.deepEqual(errors, [], 'no uncaught renderer errors');
     console.log('Update UI & positioning browser test passed.');
   } finally {

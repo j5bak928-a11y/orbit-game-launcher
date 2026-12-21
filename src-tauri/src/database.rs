@@ -2081,11 +2081,14 @@ impl LibraryDatabase {
 
     #[cfg(any(target_os = "windows", test))]
     pub fn tray_games(&self, active_session_ids: &[String]) -> DbResult<Value> {
-        let mut launchable = self.conn.prepare(
-            "SELECT id,name FROM games WHERE favorite = ?1 AND (?1 = 1 OR last_played_at IS NOT NULL)
-             AND (executable != '' OR launch_uri != '')
+        let mut launchable = self
+            .conn
+            .prepare(
+                "SELECT id,name FROM games WHERE hidden = 0 AND favorite = ?1
+             AND (?1 = 1 OR last_played_at IS NOT NULL) AND (executable != '' OR launch_uri != '')
              ORDER BY last_played_at DESC,name COLLATE NOCASE,id LIMIT 5",
-        ).map_err(error)?;
+            )
+            .map_err(error)?;
         let mut quick_games = |favorite: bool| {
             launchable
                 .query_map([favorite], |row| {
@@ -3892,6 +3895,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .is_empty());
+
+            // Hidden games stay out of the quick-launch groups.
+            for id in [first_id, recent_id] {
+                db.update(id, &json!({"hidden":true})).unwrap();
+            }
+            let tray = db.tray_games(&[]).unwrap();
+            assert_eq!(tray["favorites"], json!([]));
+            assert_eq!(tray["recent"], json!([]));
         });
     }
 

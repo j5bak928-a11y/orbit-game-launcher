@@ -1738,10 +1738,15 @@ fn handle_command(app: &tauri::AppHandle, method: &str, args: &[Value]) -> Resul
             Ok(native::check_library_health(list, &state.artwork_dir))
         }
         "exportStatistics" => {
+            // One file type per dialog: Windows adds the first listed
+            // extension to a typed name, whatever format was asked for.
+            let is_json = args.first().and_then(Value::as_str) == Some("json");
+            let format = if is_json { "json" } else { "csv" };
             let Some(path) = app
                 .dialog()
                 .file()
-                .add_filter("Orbit statistics", &["csv", "json"])
+                .add_filter("Orbit statistics", &[format])
+                .set_file_name(format!("orbit-statistics.{format}"))
                 .blocking_save_file()
                 .map(|v| v.into_path().map_err(|e| e.to_string()))
                 .transpose()?
@@ -1749,11 +1754,6 @@ fn handle_command(app: &tauri::AppHandle, method: &str, args: &[Value]) -> Resul
                 return Ok(Value::Null);
             };
             let stats = lock_or_err(&state.db, "database")?.get_statistics(30)?;
-            let is_json = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .eq_ignore_ascii_case("json");
             let text = if is_json {
                 serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())?
             } else {
@@ -1782,7 +1782,7 @@ fn handle_command(app: &tauri::AppHandle, method: &str, args: &[Value]) -> Resul
             }
             Ok(json!({
                 "path": path,
-                "format": if is_json { "json" } else { "csv" }
+                "format": format
             }))
         }
         "exportLibrary" => {
@@ -2074,10 +2074,12 @@ fn poll_sessions(app: &tauri::AppHandle, diagnostics: &mut TrackingDiagnostics) 
             tray::request_menu_refresh(app);
         }
     }
-    for id in flush_finished_sessions(&state, |error| {
+    // Directly launched games finish here, games from other launchers below.
+    let mut completed = flush_finished_sessions(&state, |error| {
         diagnostics.report(app, "finish session", error);
-    }) {
-        notify_game(app, &state, &id, "playtime");
+    });
+    for id in &completed {
+        notify_game(app, &state, id, "playtime");
     }
     // External launcher processes are tracked from verified install paths by
     // the Rust Windows process-inventory implementation.
@@ -2155,28 +2157,30 @@ fn poll_sessions(app: &tauri::AppHandle, diagnostics: &mut TrackingDiagnostics) 
                 if !finished.is_empty() {
                     tray::request_menu_refresh(app);
                 }
-                let completed = flush_finished_sessions(&state, |error| {
+                let finished = flush_finished_sessions(&state, |error| {
                     diagnostics.report(app, "finish session", error);
                 });
-                for id in &completed {
+                for id in &finished {
                     notify_game(app, &state, id, "playtime");
                 }
-                #[cfg(target_os = "windows")]
-                if !completed.is_empty()
-                    && app.get_webview_window("main").is_none()
-                    && running_ids(&state).is_empty()
-                {
-                    let should_reopen = app
-                        .try_state::<ControllerReturn>()
-                        .and_then(|saved| saved.0.lock().ok().map(|v| v.clone()))
-                        .is_some_and(|position| {
-                            should_reopen_for_controller_return(&position, &completed, false)
-                        });
-                    if should_reopen {
-                        let _ = tray::open_orbit(app);
-                    }
-                }
+                completed.extend(finished);
             }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if !completed.is_empty() && app.get_webview_window("main").is_none() {
+        let should_reopen = app
+            .try_state::<ControllerReturn>()
+            .and_then(|saved| saved.0.lock().ok().map(|v| v.clone()))
+            .is_some_and(|position| {
+                should_reopen_for_controller_return(
+                    &position,
+                    &completed,
+                    !running_ids(&state).is_empty(),
+                )
+            });
+        if should_reopen {
+            let _ = tray::open_orbit(app);
         }
     }
     let checkpoints: Vec<Value> = state
@@ -2200,14 +2204,23 @@ fn poll_sessions(app: &tauri::AppHandle, diagnostics: &mut TrackingDiagnostics) 
     }
 }
 
+/// Stop background work for good and save every open play session.
+fn shut_down(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<OrbitState>() {
+        if let Ok(mut stopped) = state.shutdown.lock() {
+            *stopped = true;
+            state.shutdown_cv.notify_all();
+        }
+    }
+    settle_sessions(app);
+}
+
+/// Save every open play session but keep tracking. An update installer can
+/// fail to start, and Orbit must then carry on as before.
 pub(crate) fn settle_sessions(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<OrbitState>() else {
         return;
     };
-    if let Ok(mut stopped) = state.shutdown.lock() {
-        *stopped = true;
-        state.shutdown_cv.notify_all();
-    }
     let _poll_guard = state.poll_lock.lock();
     let elapsed: HashMap<String, i64> = native::stop_sessions()
         .ok()
@@ -2884,7 +2897,7 @@ pub fn run() {
                     api.prevent_exit();
                 }
             }
-            tauri::RunEvent::Exit => settle_sessions(handle),
+            tauri::RunEvent::Exit => shut_down(handle),
             _ => {}
         });
 }

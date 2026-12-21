@@ -27,6 +27,8 @@ pub(crate) const MSG_BUSY_GAME: &str = "Finish running games before installing a
 pub(crate) const MSG_NO_PREPARED: &str = "No verified update is ready to install.";
 pub(crate) const MSG_CHECK_FAILED: &str = "Could not check for updates right now.";
 pub(crate) const MSG_IN_PROGRESS: &str = "An update check is already in progress.";
+pub(crate) const MSG_UNSUPPORTED: &str =
+    "Automatic installation is unavailable for source and portable builds.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateStatusSnapshot {
@@ -49,6 +51,25 @@ impl UpdateStatusSnapshot {
             downloaded: None,
             total: None,
             progress_percent: None,
+        }
+    }
+
+    fn unsupported() -> Self {
+        Self {
+            state: "unsupported",
+            message: MSG_UNSUPPORTED,
+            ..Self::idle()
+        }
+    }
+
+    /// The status Orbit starts with. The bundler marks the executable inside
+    /// each installer; the portable and source builds stay unmarked. Updating
+    /// those would install a second copy instead of replacing this one.
+    fn initial(installed: bool) -> Self {
+        if installed {
+            Self::idle()
+        } else {
+            Self::unsupported()
         }
     }
 
@@ -166,7 +187,9 @@ impl UpdateManager {
             inner: Arc::new(Mutex::new(UpdateInner {
                 in_flight: false,
                 last_check_started_at: None,
-                status: UpdateStatusSnapshot::idle(),
+                status: UpdateStatusSnapshot::initial(
+                    tauri::utils::platform::bundle_type().is_some(),
+                ),
                 prepared: None,
             })),
         }
@@ -312,7 +335,7 @@ pub fn start_check(app: &AppHandle) -> Value {
         let Ok(mut inner) = manager.inner.lock() else {
             return UpdateStatusSnapshot::error(MSG_CHECK_FAILED).to_json();
         };
-        if inner.in_flight {
+        if inner.in_flight || inner.status.state == "unsupported" {
             return inner.status.to_json();
         }
         inner.in_flight = true;
@@ -653,6 +676,21 @@ mod tests {
         assert_eq!(compute_progress_percent(0, Some(1000)), Some(0));
         assert_eq!(compute_progress_percent(250, Some(1000)), Some(25));
         assert_eq!(compute_progress_percent(1500, Some(1000)), Some(100));
+    }
+
+    #[test]
+    fn only_installed_builds_update_themselves() {
+        assert_eq!(UpdateStatusSnapshot::initial(true).state, "idle");
+        let portable = UpdateStatusSnapshot::initial(false);
+        assert_eq!(portable.state, "unsupported");
+        assert_eq!(portable.message, MSG_UNSUPPORTED);
+        assert!(!should_auto_check(
+            false,
+            portable.state,
+            None,
+            Instant::now(),
+            Duration::ZERO
+        ));
     }
 
     #[test]

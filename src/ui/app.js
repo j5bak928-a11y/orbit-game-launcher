@@ -1583,6 +1583,7 @@ function updateProgressMarkup(status,compact=false){
 }
 function updateActionButtons(status){
  const busy=!!(state.runningIds?.length||state.pendingLaunches?.size);
+ if(status?.state==='unsupported')return '';
  const checking=['checking','downloading','installing'].includes(status?.state);
  const checkLabel=status?.state==='checking'?tr('Checking…'):tr('Check now');
  const checkBtn=`<button type="button" class="secondary-btn update-check-btn ${checking?'is-busy':''}" data-action="check-update" ${checking?'disabled aria-busy="true"':''}>${ic('refresh',15)}<span>${checkLabel}</span></button>`;

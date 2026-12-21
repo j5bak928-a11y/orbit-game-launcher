@@ -56,6 +56,8 @@ function inspectLayout({route, modal = ''}) {
     * Math.max(0, Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
   const where = route + (modal ? `/${modal}` : '');
   const add = (kind,detail) => findings.push(`${where} ${kind}: ${detail}`);
+  for (const element of document.querySelectorAll('[hidden]'))
+    if (getComputedStyle(element).display !== 'none') add('hidden-element-shown',describe(element));
   const doc = document.documentElement;
   if (doc.scrollWidth > viewport.width + 2) add('document-overflow',`${doc.scrollWidth}px > ${viewport.width}px`);
   if (!modal) {

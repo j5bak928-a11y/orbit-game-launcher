@@ -152,7 +152,8 @@ body[data-theme="light"] .controller-shell {
 	display: flex;
 	gap: 18px;
 	overflow-x: auto;
-	padding: 9px 9px 15px;
+	/* Room for the focus ring (8px) on a card that lifts 3px. */
+	padding: 14px 9px 15px;
 	margin: -9px -9px 21px;
 	scrollbar-width: thin;
 	scrollbar-color: var(--tv-scrollbar-thumb) var(--tv-scrollbar-track);

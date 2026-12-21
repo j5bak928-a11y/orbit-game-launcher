@@ -334,7 +334,7 @@ const AUTO_BACKUP_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// archive is written.
 fn run_auto_backup(app: &tauri::AppHandle, plan: auto_backup::Plan) -> Result<Value, String> {
     let state = app.state::<OrbitState>();
-    let payload = lock_or_err(&state.db, "database")?.export_json()?;
+    let payload = lock_or_err(&state.db, "database")?.export_finished_json()?;
     let now = chrono::Utc::now();
     let result = auto_backup::run(&payload, &state.artwork_dir, &plan, now);
     let outcome = match &result {

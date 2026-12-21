@@ -3426,6 +3426,17 @@ impl LibraryDatabase {
     /// Unfinished or invalid sessions make a full-history export impossible;
     /// report that explicitly instead of silently producing a partial backup.
     pub fn export_json(&self) -> DbResult<Value> {
+        self.export_with(false)
+    }
+
+    /// For automatic backups, which must also work while a game is running: the
+    /// session still being played is left out (its time is not in the game's
+    /// total yet either) and is included in the next backup.
+    pub fn export_finished_json(&self) -> DbResult<Value> {
+        self.export_with(true)
+    }
+
+    fn export_with(&self, skip_unfinished: bool) -> DbResult<Value> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         let game_count: i64 = tx
             .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
@@ -3440,7 +3451,7 @@ impl LibraryDatabase {
                 |r| r.get(0),
             )
             .map_err(error)?;
-        if unfinished > 0 {
+        if unfinished > 0 && !skip_unfinished {
             return Err(format!(
                 "Cannot export full session history while {unfinished} session(s) remain unfinished. Finish or recover them first."
             ));
@@ -3461,7 +3472,7 @@ impl LibraryDatabase {
         let sessions = {
             let mut statement = tx
                 .prepare(
-                    "SELECT id,game_id,started_at,finished_at,seconds FROM sessions ORDER BY started_at,id LIMIT ?1",
+                    "SELECT id,game_id,started_at,finished_at,seconds FROM sessions WHERE finished_at IS NOT NULL ORDER BY started_at,id LIMIT ?1",
                 )
                 .map_err(error)?;
             let rows = statement

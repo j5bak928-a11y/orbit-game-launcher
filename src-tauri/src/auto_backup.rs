@@ -287,6 +287,36 @@ mod tests {
 
     // Windows only: an open handle without delete sharing is how a sync client
     // or antivirus blocks removal there; Linux allows removing open files.
+    #[test]
+    fn a_backup_during_a_play_session_saves_everything_but_that_session() {
+        let root = std::env::temp_dir().join(format!("orbit-playing-{}", uuid::Uuid::new_v4()));
+        let (artwork, target) = (root.join("artwork"), root.join("backups"));
+        std::fs::create_dir_all(&artwork).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let mut db = crate::database::LibraryDatabase::open(root.join("library.sqlite")).unwrap();
+        let game = db.upsert(&json!({"name": "Played now"})).unwrap()["game"].clone();
+        let id = game["id"].as_str().unwrap();
+        let finished = db.start_session(id).unwrap();
+        db.finish_session(&finished, 0).unwrap();
+        db.start_session(id).unwrap();
+        assert!(
+            db.export_json().is_err(),
+            "a manual export stays all-or-nothing"
+        );
+        let payload = db.export_finished_json().unwrap();
+        let sessions = payload["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["id"], finished.as_str());
+        let plan = Plan {
+            folder: target.clone(),
+            keep: 3,
+        };
+        run(&payload, &artwork, &plan, at(4, 8)).unwrap();
+        assert!(target.join(file_name(at(4, 8))).is_file());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_locked_old_backup_does_not_fail_the_new_one() {

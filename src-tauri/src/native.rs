@@ -70,9 +70,32 @@ fn filename(file: &Path) -> String {
         .to_string()
 }
 
+/// Whether a name such as "hollow-knight-silksong" is written without spaces.
+fn hyphens_are_spaces(value: &str) -> bool {
+    let value = value.trim();
+    !value.contains(char::is_whitespace) && (value.contains('_') || value.matches('-').count() > 1)
+}
+
+/// Turn a folder or file name into a title. Hyphens inside words stay ("Half-Life",
+/// "Spider-Man Remastered") unless the name uses them in place of spaces.
 fn clean_name(value: &str) -> String {
-    value
-        .replace(['_', '-'], " ")
+    let value = value.trim();
+    let hyphens_are_spaces = hyphens_are_spaces(value);
+    let chars: Vec<char> = value.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let inside_word = i > 0
+                && chars[i - 1].is_alphanumeric()
+                && chars.get(i + 1).is_some_and(|next| next.is_alphanumeric());
+            match c {
+                '_' => ' ',
+                '-' if hyphens_are_spaces || !inside_word => ' ',
+                _ => c,
+            }
+        })
+        .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -317,6 +340,10 @@ fn clean_product_folder(value: &str) -> Option<String> {
             break;
         }
         trimmed = next;
+    }
+    // Judge the full folder name: a removed site tag may have held a separator.
+    if hyphens_are_spaces(value) {
+        trimmed = trimmed.replace('-', " ");
     }
     let cleaned = clean_name(&trimmed);
     (!generic_game_label(&cleaned) && valid_title(&cleaned) && cleaned.chars().count() >= 3)
@@ -1213,6 +1240,10 @@ fn discover_steam() -> (Vec<Value>, Vec<String>) {
                 continue;
             };
             if id.is_empty() || id.len() > 15 || !id.bytes().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            // Steamworks Common Redistributables: runtimes shared by games, not a game.
+            if id == "228980" {
                 continue;
             }
             if !item.file_type().is_ok_and(|t| t.is_file()) {
@@ -5791,7 +5822,17 @@ mod tests {
 
     #[test]
     fn game_title_normalization_is_bounded() {
-        assert_eq!(clean_name("Some_Game-Name"), "Some Game Name");
+        for (folder, title) in [
+            ("Some_Game-Name", "Some Game Name"),
+            ("hollow-knight-silksong", "hollow knight silksong"),
+            ("Half-Life", "Half-Life"),
+            ("Spider-Man Remastered", "Spider-Man Remastered"),
+            ("The Witcher 3 - Wild Hunt", "The Witcher 3 Wild Hunt"),
+            ("Pokémon-Éclat", "Pokémon-Éclat"),
+            ("-Game-", "Game"),
+        ] {
+            assert_eq!(clean_name(folder), title);
+        }
         assert!(clean_name(&"x".repeat(500)).chars().count() <= 140);
         assert!(!valid_title("Title\r\nInjected"));
         assert!(!valid_app_id("../outside"));

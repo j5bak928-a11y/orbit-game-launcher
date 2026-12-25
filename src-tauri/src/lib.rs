@@ -1346,7 +1346,6 @@ fn handle_command(app: &tauri::AppHandle, method: &str, args: &[Value]) -> Resul
             changed(app, &state, vec![game.clone()], vec![], "favorite", false);
             Ok(game)
         }
-        "listCollections" => lock_or_err(&state.db, "database")?.list_collections(),
         "createCollection" => {
             let created =
                 lock_or_err(&state.db, "database")?.create_collection(argument(args, 0)?)?;
@@ -1535,9 +1534,6 @@ fn handle_command(app: &tauri::AppHandle, method: &str, args: &[Value]) -> Resul
             native::open_game_folder(&game)
         }
         "openAppData" => native::open_path(&state.data_dir.to_string_lossy()),
-        "getAppInfo" => Ok(
-            json!({"platform":platform(),"version":app.package_info().version.to_string(),"dataPath":state.data_dir.to_string_lossy()}),
-        ),
         "discoverGames" => {
             use sha2::{Digest, Sha256};
             static STARTUP_DISCOVERY_ATTEMPTED: AtomicBool = AtomicBool::new(false);

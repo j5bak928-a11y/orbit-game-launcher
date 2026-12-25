@@ -2216,7 +2216,6 @@ async function handleAction(button,event=null){const action=button.dataset.actio
    state.selectedImports.delete(index);renderModal();break;
   }
   case 'ignore-discovery':await changeDiscoveryIgnore(Number(id));break;
-  case 'reset-discovery-ignore':await saveSettings({discoveryIgnored:[]});break;
   case 'import-page':{
    const direction=button.dataset.page;
    state.importPage=Math.max(0,Math.min(Math.ceil(discoveryGroups()[discoveryView].length/IMPORT_PAGE_SIZE)-1,state.importPage+(direction==='next'?1:-1)));

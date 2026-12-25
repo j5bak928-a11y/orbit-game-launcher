@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {chromium} = require(process.env.ORBIT_PLAYWRIGHT_PATH || 'playwright');
+const { launchBrowser } = require('./fixtures/browser.cjs');
 const {installFixture} = require('./fixtures/renderer.cjs');
 
 const root = path.resolve(__dirname, '..');
@@ -179,9 +179,7 @@ async function inspectControl(page, selector, label, findings, context, containe
   let checks=0;
   try {
     if(screenshotDir)fs.mkdirSync(screenshotDir,{recursive:true});
-    browser = await chromium.launch(process.env.ORBIT_BROWSER_EXECUTABLE
-      ? {headless:true,executablePath:process.env.ORBIT_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']}
-      : {headless:true,channel:process.env.ORBIT_BROWSER_CHANNEL || 'chrome'});
+    browser = await launchBrowser();
     const context=await browser.newContext({locale:'en-US',viewport:{width:1440,height:900},reducedMotion:'reduce'});
     const page=await context.newPage();
     page.on('pageerror',error => runtimeErrors.push(error.message));

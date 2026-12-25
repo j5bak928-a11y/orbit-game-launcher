@@ -1,27 +1,14 @@
 'use strict';
 // Actual browser acceptance with mocked Orbit IPC; no real profile or game launch.
 const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const path=require('node:path');
-const http=require('node:http');
-const {chromium}=require(process.env.ORBIT_PLAYWRIGHT_PATH||'playwright');
+const { createServer, launchBrowser } = require('./fixtures/browser.cjs');
 const {installFixture}=require('./fixtures/renderer.cjs');
-const root=path.resolve(__dirname,'..');
 
-const server=http.createServer((request,response)=>{
- const file=path.resolve(root,'.'+decodeURIComponent(new URL(request.url,'http://localhost').pathname));
- if(!file.startsWith(root+path.sep)){response.writeHead(403).end();return;}
- try{
-  response.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(file)]||'application/octet-stream');
-  response.end(fs.readFileSync(file));
- }catch{response.writeHead(404).end();}
-});
+const server = createServer();
 
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch(process.env.ORBIT_BROWSER_EXECUTABLE
-  ?{headless:true,executablePath:process.env.ORBIT_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']}
-  :{headless:true,channel:process.env.ORBIT_BROWSER_CHANNEL||'chrome'});
+ const browser=await launchBrowser();
  try{
   const context=await browser.newContext({locale:'nl-NL',viewport:{width:1440,height:900}});
   const page=await context.newPage(),errors=[];

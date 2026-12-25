@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require(process.env.ORBIT_PLAYWRIGHT_PATH || 'playwright');
+const { launchBrowser } = require('./fixtures/browser.cjs');
 const root = path.resolve(__dirname, '..');
 const baseline = process.argv.includes('--baseline');
 const outputDir = process.env.ORBIT_QA_OUTPUT || path.join(root, 'reports/library-updates');
@@ -13,9 +13,7 @@ const {installFixture}=require('./fixtures/renderer.cjs');
 
 (async () => {
   fs.mkdirSync(outputDir, { recursive:true });
-  const browser = await chromium.launch(process.env.ORBIT_BROWSER_EXECUTABLE
-    ? {headless:true,executablePath:process.env.ORBIT_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']}
-    : {headless:true,channel:process.env.ORBIT_BROWSER_CHANNEL || 'chrome'});
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport:{ width:1440, height:900 } });
     const errors = [];

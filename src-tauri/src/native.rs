@@ -323,7 +323,7 @@ fn clean_product_folder(value: &str) -> Option<String> {
         .then_some(cleaned)
 }
 
-fn is_version_token(value: &str) -> bool {
+pub(crate) fn is_version_token(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix('v') else {
         return false;
@@ -336,41 +336,13 @@ fn is_version_token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
+/// Folder names carry more packaging noise than store titles do.
 fn is_packaging_tag(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    if is_version_token(&lower) {
-        return true;
-    }
-    if let Some(rest) = lower.strip_prefix("build") {
-        let rest = rest.trim_start_matches([' ', '.', '-', '_']);
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            return true;
-        }
-    }
-    matches!(
-        lower.as_str(),
-        "pc" | "portable"
-            | "repack"
-            | "early access"
-            | "early-access"
-            | "early_access"
-            | "win64"
-            | "win32"
-            | "x64"
-            | "x86"
-            | "64-bit"
-            | "64bit"
-            | "32-bit"
-            | "32bit"
-            | "gog"
-            | "steam"
-            | "fitgirl"
-            | "dodi"
-            | "steamrip"
-            | "online-fix"
-            | "online fix"
-            | "multiplayer"
-    )
+    crate::artwork::is_packaging_tag(value)
+        || matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "gog" | "steam" | "fitgirl" | "dodi" | "steamrip" | "multiplayer"
+        )
 }
 
 fn strip_trailing_release_tag(value: &str) -> String {
@@ -1119,22 +1091,8 @@ fn read_vdf(path: &Path) -> Result<Value, String> {
 
 #[cfg(windows)]
 pub(crate) fn steam_registry_roots() -> Vec<PathBuf> {
-    use std::ffi::c_void;
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegGetValueW(
-            hkey: isize,
-            subkey: *const u16,
-            value: *const u16,
-            flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut c_void,
-            pcb_data: *mut u32,
-        ) -> i32;
-    }
     const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
     const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 
     let mut roots = Vec::new();
     for (hive, subkey, value_name) in [
@@ -1146,29 +1104,11 @@ pub(crate) fn steam_registry_roots() -> Vec<PathBuf> {
         ),
         (HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
     ] {
-        let sub = wide(std::ffi::OsStr::new(subkey));
-        let val = wide(std::ffi::OsStr::new(value_name));
-        let mut buf = [0u16; 1024];
-        let mut bytes = (buf.len() * 2) as u32;
-        let status = unsafe {
-            RegGetValueW(
-                hive,
-                sub.as_ptr(),
-                val.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        if status == 0 && bytes >= 2 {
-            let len = (bytes as usize / 2).min(buf.len());
-            if let Ok(raw) = String::from_utf16(&buf[..len]) {
-                let trimmed = raw.trim_end_matches('\0').trim().replace('/', "\\");
-                let path = PathBuf::from(&trimmed);
-                if safe_text(&trimmed, 4_000) && path.is_absolute() {
-                    add_root(&mut roots, path);
-                }
+        if let Some(raw) = registry_string(hive, subkey, value_name) {
+            let trimmed = raw.trim().replace('/', "\\");
+            let path = PathBuf::from(&trimmed);
+            if safe_text(&trimmed, 4_000) && path.is_absolute() {
+                add_root(&mut roots, path);
             }
         }
     }
@@ -1338,25 +1278,10 @@ fn bounded_utf8(file: &Path, limit: u64) -> Result<String, String> {
 
 #[cfg(windows)]
 fn epic_registry_app_data_paths() -> Vec<PathBuf> {
-    use std::ffi::c_void;
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegGetValueW(
-            hkey: isize,
-            subkey: *const u16,
-            value: *const u16,
-            flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut c_void,
-            pcb_data: *mut u32,
-        ) -> i32;
-    }
     const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
     const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 
     let mut paths = Vec::new();
-    let val = wide(std::ffi::OsStr::new("AppDataPath"));
     for (hive, subkey) in [
         (HKEY_CURRENT_USER, r"Software\Epic Games\EpicGamesLauncher"),
         (
@@ -1365,31 +1290,14 @@ fn epic_registry_app_data_paths() -> Vec<PathBuf> {
         ),
         (HKEY_LOCAL_MACHINE, r"SOFTWARE\Epic Games\EpicGamesLauncher"),
     ] {
-        let sub = wide(std::ffi::OsStr::new(subkey));
-        let mut buf = [0u16; 1024];
-        let mut bytes = (buf.len() * 2) as u32;
-        let status = unsafe {
-            RegGetValueW(
-                hive,
-                sub.as_ptr(),
-                val.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        if status == 0 && bytes >= 2 {
-            let len = (bytes as usize / 2).min(buf.len());
-            if let Ok(raw) = String::from_utf16(&buf[..len]) {
-                let mut trimmed = raw.trim_end_matches('\0').trim().replace('/', "\\");
-                while trimmed.len() > 3 && trimmed.ends_with('\\') {
-                    trimmed.pop();
-                }
-                let path = PathBuf::from(&trimmed);
-                if safe_text(&trimmed, 4_000) && path.is_absolute() {
-                    add_root(&mut paths, path);
-                }
+        if let Some(raw) = registry_string(hive, subkey, "AppDataPath") {
+            let mut trimmed = raw.trim().replace('/', "\\");
+            while trimmed.len() > 3 && trimmed.ends_with('\\') {
+                trimmed.pop();
+            }
+            let path = PathBuf::from(&trimmed);
+            if safe_text(&trimmed, 4_000) && path.is_absolute() {
+                add_root(&mut paths, path);
             }
         }
     }
@@ -2762,20 +2670,10 @@ fn ubisoft_installs() -> Vec<(String, String)> {
             class_len: *mut u32,
             last_write: *mut c_void,
         ) -> i32;
-        fn RegGetValueW(
-            hkey: isize,
-            subkey: *const u16,
-            value: *const u16,
-            flags: u32,
-            kind: *mut u32,
-            data: *mut c_void,
-            data_len: *mut u32,
-        ) -> i32;
         fn RegCloseKey(hkey: isize) -> i32;
     }
     const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
     const KEY_READ_WOW64_32: u32 = 0x20019 | 0x0200;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
     let mut hkey: isize = 0;
     let path = wide(std::ffi::OsStr::new(r"SOFTWARE\Ubisoft\Launcher\Installs"));
     if unsafe {
@@ -2791,7 +2689,6 @@ fn ubisoft_installs() -> Vec<(String, String)> {
     {
         return Vec::new();
     }
-    let value = wide(std::ffi::OsStr::new("InstallDir"));
     let mut installs = Vec::new();
     let mut name = [0u16; 64];
     for index in 0..512_u32 {
@@ -2814,25 +2711,8 @@ fn ubisoft_installs() -> Vec<(String, String)> {
         let Ok(id) = String::from_utf16(&name[..len as usize]) else {
             continue;
         };
-        let child = wide(std::ffi::OsStr::new(&id));
-        let mut buf = [0u16; 1024];
-        let mut bytes = (buf.len() * 2) as u32;
-        let status = unsafe {
-            RegGetValueW(
-                hkey,
-                child.as_ptr(),
-                value.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        if status == 0 && bytes >= 2 {
-            let len = (bytes as usize / 2).min(buf.len());
-            if let Ok(dir) = String::from_utf16(&buf[..len]) {
-                installs.push((id, dir.trim_end_matches('\0').to_owned()));
-            }
+        if let Some(dir) = registry_string(hkey, &id, "InstallDir") {
+            installs.push((id, dir));
         }
     }
     unsafe {
@@ -3578,20 +3458,10 @@ fn enumerate_windows_appx_packages() -> Vec<(String, PathBuf, Option<String>)> {
             lpcch_class: *mut u32,
             last_write_time: *mut c_void,
         ) -> i32;
-        fn RegGetValueW(
-            hkey: isize,
-            subkey: *const u16,
-            value: *const u16,
-            flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut c_void,
-            pcb_data: *mut u32,
-        ) -> i32;
         fn RegCloseKey(hkey: isize) -> i32;
     }
     const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
     const KEY_READ: u32 = 0x20019;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
     const PACKAGES_PATH: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
 
     let mut hkey: isize = 0;
@@ -3601,30 +3471,10 @@ fn enumerate_windows_appx_packages() -> Vec<(String, PathBuf, Option<String>)> {
     {
         return Vec::new();
     }
-    let read_reg_sz = |parent: isize, child: &[u16], value_name: &str| -> Option<String> {
-        let val = wide(std::ffi::OsStr::new(value_name));
-        let mut buf = [0u16; 1024];
-        let mut bytes = (buf.len() * 2) as u32;
-        let status = unsafe {
-            RegGetValueW(
-                parent,
-                child.as_ptr(),
-                val.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        if status == 0 && bytes >= 2 {
-            let len = (bytes as usize / 2).min(buf.len());
-            String::from_utf16(&buf[..len])
-                .ok()
-                .map(|s| s.trim_end_matches('\0').trim().to_string())
-                .filter(|s| !s.is_empty())
-        } else {
-            None
-        }
+    let read_reg_sz = |child: &str, value_name: &str| -> Option<String> {
+        registry_string(hkey, child, value_name)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     };
     let mut results = Vec::new();
     let mut name_buf = [0u16; 512];
@@ -3651,8 +3501,7 @@ fn enumerate_windows_appx_packages() -> Vec<(String, PathBuf, Option<String>)> {
         let Some(pfn) = appx_family_name(&pkg_full) else {
             continue;
         };
-        let child_wide = wide(std::ffi::OsStr::new(&pkg_full));
-        let Some(root_str) = read_reg_sz(hkey, &child_wide, "PackageRootFolder") else {
+        let Some(root_str) = read_reg_sz(&pkg_full, "PackageRootFolder") else {
             continue;
         };
         let lower_root = root_str.to_ascii_lowercase();
@@ -3664,7 +3513,7 @@ fn enumerate_windows_appx_packages() -> Vec<(String, PathBuf, Option<String>)> {
         }
         let root = PathBuf::from(&root_str);
         if safe_text(&root_str, 4_000) && root.is_absolute() && root.is_dir() {
-            let display = read_reg_sz(hkey, &child_wide, "DisplayName");
+            let display = read_reg_sz(&pkg_full, "DisplayName");
             results.push((pfn, root, display));
         }
     }
@@ -4476,12 +4325,12 @@ fn inspect_game_file_internal(executable: &str, scan_artwork: bool) -> Result<Va
     let product = read_windows_product_name(&file);
     let (name, fallback, kind) = game_file_title(&file, product.as_deref());
     let local_artwork = if scan_artwork {
-        find_nearby_artwork(&file, &name)
+        find_nearby_image(&file, &name, false)
     } else {
         None
     };
     let local_banner = if scan_artwork {
-        find_nearby_banner(&file, &name)
+        find_nearby_image(&file, &name, true)
     } else {
         None
     };
@@ -4494,7 +4343,7 @@ fn inspect_game_file_internal(executable: &str, scan_artwork: bool) -> Result<Va
     )
 }
 
-fn find_nearby_artwork(executable: &Path, game_name: &str) -> Option<PathBuf> {
+fn find_nearby_image(executable: &Path, game_name: &str, wide: bool) -> Option<PathBuf> {
     let root = executable.parent()?;
     let norm = |s: &str| {
         s.chars()
@@ -4521,22 +4370,18 @@ fn find_nearby_artwork(executable: &Path, game_name: &str) -> Option<PathBuf> {
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             let normalized = norm(stem);
-            let mut score = match normalized.as_str() {
-                "cover" => 100,
-                "poster" => 99,
-                "boxart" => 98,
-                "keyart" => 97,
-                "library600x900" => 95,
-                "verticalcover" => 94,
-                "folder" => 90,
-                "artwork" => 85,
-                "capsule" => 75,
-                _ => 0,
-            };
-            if normalized == key
-                || normalized == format!("{key}cover")
-                || normalized == format!("{key}poster")
-            {
+            let mut score = crate::artwork::known_image_score(&normalized, wide);
+            if wide {
+                if !key.is_empty()
+                    && crate::artwork::named_after(
+                        &normalized,
+                        &[&key],
+                        &["banner", "hero", "header"],
+                    )
+                {
+                    score = score.max(85);
+                }
+            } else if crate::artwork::named_after(&normalized, &[&key], &["", "cover", "poster"]) {
                 score = score.max(82);
             }
             if score > penalty {
@@ -4547,170 +4392,12 @@ fn find_nearby_artwork(executable: &Path, game_name: &str) -> Option<PathBuf> {
     candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     candidates.into_iter().take(16).find_map(|(path, _)| {
         let bytes = crate::files::read_regular_bounded(&path, 15 * 1024 * 1024).ok()?;
-        if is_portrait_image(&bytes) {
+        if crate::artwork::fits_orientation(&bytes, wide) {
             Some(path)
         } else {
             None
         }
     })
-}
-
-fn find_nearby_banner(executable: &Path, game_name: &str) -> Option<PathBuf> {
-    let root = executable.parent()?;
-    let norm = |s: &str| {
-        s.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    let key = norm(game_name);
-    let mut candidates = Vec::new();
-    for (dir, penalty) in [("", 0), ("artwork", 2), ("art", 3), ("images", 4)] {
-        let location = root.join(dir);
-        let Ok((items, excess)) = entries_at(&location, 5_001) else {
-            continue;
-        };
-        if excess || items.len() > 5_000 {
-            continue;
-        }
-        for item in items {
-            let path = item.path();
-            if !item.file_type().is_ok_and(|t| t.is_file())
-                || !["png", "jpg", "jpeg", "webp"].contains(&extension(&path).as_str())
-            {
-                continue;
-            }
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let normalized = norm(stem);
-            let mut score = match normalized.as_str() {
-                "banner" => 100,
-                "hero" => 99,
-                "libraryhero" => 98,
-                "backdrop" => 96,
-                "background" => 94,
-                "header" => 92,
-                "keyartwide" => 90,
-                _ => 0,
-            };
-            if !key.is_empty()
-                && (normalized == format!("{key}banner")
-                    || normalized == format!("{key}hero")
-                    || normalized == format!("{key}header"))
-            {
-                score = score.max(85);
-            }
-            if score > penalty {
-                candidates.push((path, score - penalty));
-            }
-        }
-    }
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    candidates.into_iter().take(16).find_map(|(path, _)| {
-        let bytes = crate::files::read_regular_bounded(&path, 15 * 1024 * 1024).ok()?;
-        if is_landscape_banner(&bytes) {
-            Some(path)
-        } else {
-            None
-        }
-    })
-}
-
-fn is_landscape_banner(bytes: &[u8]) -> bool {
-    let Some((width, height)) = image_dimensions(bytes) else {
-        return false;
-    };
-    width >= 320
-        && height >= 120
-        && width <= 4096
-        && height <= 4096
-        && (width as f64) / (height as f64) >= 1.25
-        && (width as f64) / (height as f64) <= 4.5
-}
-
-fn is_portrait_image(bytes: &[u8]) -> bool {
-    let Some((width, height)) = image_dimensions(bytes) else {
-        return false;
-    };
-    width >= 80
-        && height >= 120
-        && width <= 4096
-        && height <= 4096
-        && (width as f64) / (height as f64) >= 0.5
-        && (width as f64) / (height as f64) <= 0.85
-}
-
-fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) && bytes.len() >= 24 {
-        return Some((
-            u32::from_be_bytes(bytes[16..20].try_into().ok()?),
-            u32::from_be_bytes(bytes[20..24].try_into().ok()?),
-        ));
-    }
-    if bytes.len() >= 30 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        let kind = &bytes[12..16];
-        if kind == b"VP8X" {
-            let width = 1
-                + u32::from(bytes[24])
-                + (u32::from(bytes[25]) << 8)
-                + (u32::from(bytes[26]) << 16);
-            let height = 1
-                + u32::from(bytes[27])
-                + (u32::from(bytes[28]) << 8)
-                + (u32::from(bytes[29]) << 16);
-            return Some((width, height));
-        }
-        if kind == b"VP8 " && bytes[23..26] == [0x9d, 0x01, 0x2a] {
-            let width = u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff;
-            let height = u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff;
-            return Some((width as u32, height as u32));
-        }
-        if kind == b"VP8L" && bytes.len() >= 25 && bytes[20] == 0x2f {
-            let width = 1 + (((bytes[22] as u32 & 0x3f) << 8) | bytes[21] as u32);
-            let height = 1
-                + (((bytes[24] as u32 & 0x0f) << 10)
-                    | ((bytes[23] as u32) << 2)
-                    | ((bytes[22] as u32 & 0xc0) >> 6));
-            return Some((width, height));
-        }
-    }
-    if !bytes.starts_with(&[0xff, 0xd8]) {
-        return None;
-    }
-    let mut at = 2_usize;
-    while at + 3 < bytes.len() {
-        if bytes[at] != 0xff {
-            return None;
-        }
-        at += 1;
-        while at < bytes.len() && bytes[at] == 0xff {
-            at += 1;
-        }
-        let marker = *bytes.get(at)?;
-        at += 1;
-        if marker == 0xd9 || marker == 0xda {
-            break;
-        }
-        if marker == 0xd8 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
-            continue;
-        }
-        if at + 2 > bytes.len() {
-            return None;
-        }
-        let size = u16::from_be_bytes([bytes[at], bytes[at + 1]]) as usize;
-        if size < 2 || at + size > bytes.len() {
-            return None;
-        }
-        if matches!(marker,0xc0..=0xc3|0xc5..=0xc7|0xc9..=0xcb|0xcd..=0xcf) {
-            if size < 7 {
-                return None;
-            }
-            let height = u16::from_be_bytes([bytes[at + 3], bytes[at + 4]]) as u32;
-            let width = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]) as u32;
-            return Some((width, height));
-        }
-        at += size;
-    }
-    None
 }
 
 pub fn open_game_folder(game: &Value) -> Result<Value, String> {
@@ -4739,6 +4426,46 @@ pub fn open_path(path: &str) -> Result<Value, String> {
     }
     open_directory(path)?;
     Ok(json!(true))
+}
+
+/// Read a REG_SZ value of up to 1,024 UTF-16 units without its trailing NULs.
+#[cfg(windows)]
+fn registry_string(parent: isize, subkey: &str, value: &str) -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    let subkey = wide(std::ffi::OsStr::new(subkey));
+    let value = wide(std::ffi::OsStr::new(value));
+    let mut buf = [0u16; 1024];
+    let mut bytes = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            parent,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != 0 || bytes < 2 {
+        return None;
+    }
+    let len = (bytes as usize / 2).min(buf.len());
+    let text = String::from_utf16(&buf[..len]).ok()?;
+    Some(text.trim_end_matches('\0').to_owned())
 }
 
 #[cfg(windows)]
@@ -6204,14 +5931,14 @@ mod tests {
         ];
         png[16..20].copy_from_slice(&600_u32.to_be_bytes());
         png[20..24].copy_from_slice(&900_u32.to_be_bytes());
-        assert!(is_portrait_image(&png));
+        assert!(crate::artwork::portrait_image(&png));
         png[16..20].copy_from_slice(&1920_u32.to_be_bytes());
         png[20..24].copy_from_slice(&1080_u32.to_be_bytes());
-        assert!(!is_portrait_image(&png));
+        assert!(!crate::artwork::portrait_image(&png));
         png[16..20].copy_from_slice(&4100_u32.to_be_bytes());
         png[20..24].copy_from_slice(&6200_u32.to_be_bytes());
-        assert!(!is_portrait_image(&png));
-        assert!(!is_portrait_image(b"not really a JPEG"));
+        assert!(!crate::artwork::portrait_image(&png));
+        assert!(!crate::artwork::portrait_image(b"not really a JPEG"));
     }
 
     #[test]
@@ -6350,10 +6077,10 @@ mod tests {
         ];
         png[16..20].copy_from_slice(&1280_u32.to_be_bytes());
         png[20..24].copy_from_slice(&720_u32.to_be_bytes());
-        assert!(is_landscape_banner(&png));
+        assert!(crate::artwork::landscape_banner(&png));
         png[16..20].copy_from_slice(&600_u32.to_be_bytes());
         png[20..24].copy_from_slice(&900_u32.to_be_bytes());
-        assert!(!is_landscape_banner(&png));
+        assert!(!crate::artwork::landscape_banner(&png));
     }
 
     #[test]

@@ -1,14 +1,9 @@
 'use strict';
 // Actual renderer and input policy; Electron/gamepad hardware are boundary fixtures.
-const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
-const {chromium}=require(process.env.ORBIT_PLAYWRIGHT_PATH||'playwright');
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const { createServer, launchBrowser } = require('./fixtures/browser.cjs');
 const {installFixture}=require('./fixtures/renderer.cjs');
-const root=path.resolve(__dirname,'..');
-const server=http.createServer((request,response)=>{
- const file=path.resolve(root,'.'+decodeURIComponent(new URL(request.url,'http://localhost').pathname));
- if(!file.startsWith(root+path.sep)){response.writeHead(403).end();return;}
- try{response.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(file)]||'application/octet-stream');response.end(fs.readFileSync(file));}catch{response.writeHead(404).end();}
-});
+const server = createServer();
 const pause=page=>page.waitForTimeout(80);
 const assertTouchHeight=async(locator,label)=>{
  const height=await locator.evaluate(node=>node.getBoundingClientRect().height);
@@ -22,7 +17,7 @@ const padButton=async(page,button,held=90,slot=0)=>{
 };
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch(process.env.ORBIT_BROWSER_EXECUTABLE?{headless:true,executablePath:process.env.ORBIT_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']}:{headless:true,channel:process.env.ORBIT_BROWSER_CHANNEL||'chrome'});
+ const browser=await launchBrowser();
  try{
   // The production UI defaults to the OS language. Keep historical English
   // label assertions deterministic regardless of the Windows test PC locale.

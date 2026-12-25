@@ -2,22 +2,11 @@
 // Layout-only Chromium fixture: no Electron profile, installed game data, or desktop input.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
-const { chromium } = require(process.env.ORBIT_PLAYWRIGHT_PATH || 'playwright');
+const { createServer, launchBrowser } = require('./fixtures/browser.cjs');
 const { installFixture } = require('./fixtures/renderer.cjs');
 
-const root = path.resolve(__dirname, '..');
-const server = http.createServer((request, response) => {
-  const file = path.resolve(root, `.${decodeURIComponent(new URL(request.url, 'http://localhost').pathname)}`);
-  if (!file.startsWith(`${root}${path.sep}`)) { response.writeHead(403).end(); return; }
-  try {
-    const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
-      '.png': 'image/png', '.webp': 'image/webp' };
-    response.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
-    response.end(fs.readFileSync(file));
-  } catch { response.writeHead(404).end(); }
-});
+const server = createServer();
 const sizes = [[1920,1080], [1440,900], [910,610], [768,700], [390,700], [320,568], [320,380]];
 const themes = ['dark', 'light'];
 const languages = ['de', 'fr', 'nl'];
@@ -155,9 +144,7 @@ async function inspect(page, scenario, { detail = false, empty = false, large = 
 
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const browser = await chromium.launch(process.env.ORBIT_BROWSER_EXECUTABLE
-    ? { headless: true, executablePath: process.env.ORBIT_BROWSER_EXECUTABLE, args: ['--no-sandbox', '--disable-dev-shm-usage'] }
-    : { headless: true, channel: process.env.ORBIT_BROWSER_CHANNEL || 'chrome' });
+  const browser = await launchBrowser();
   let checks = 0;
   try {
     for (const count of [0, 1, 5000]) {

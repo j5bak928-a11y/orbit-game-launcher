@@ -658,6 +658,8 @@ body[data-game-active=true] .home-page .continue-card:hover{transform:none}
    reference, without changing Orbit's shell, library filters or game details.
    The single existing cover is still the only image loaded for each tile. */
 #virtual-games{--card-label-height:0px}
+/* The grid replaces cards while scrolling; browser scroll anchoring would chase them. */
+#virtual-games{overflow-anchor:none}
 .game-card.poster-card{isolation:isolate;align-self:start}
 #app .game-card.poster-card .cover{
   border-radius:11px;

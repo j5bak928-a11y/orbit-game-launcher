@@ -322,3 +322,16 @@ test('every catalog row has four translations, matching placeholders and a uniqu
       assert.deepEqual(placeholders(translated), placeholders(row[0]), 'placeholder mismatch for ' + row[0]);
   }
 });
+
+test('every message from the desktop backend is translated', () => {
+  const root = path.resolve(__dirname, '../src-tauri/src');
+  const dictionary = fs.readFileSync(path.join(renderer, 'i18n.js'), 'utf8');
+  const missing = [];
+  for (const name of ['lib', 'native', 'database', 'backup', 'artwork', 'updates', 'auto_backup', 'files', 'tray']) {
+    const code = fs.readFileSync(path.join(root, `${name}.rs`), 'utf8').replace(/\r/g, '').split('#[cfg(test)]\nmod ')[0];
+    for (const [, message] of code.matchAll(/"((?:[^"\\\n]|\\.){8,}[.!?])"/g)) {
+      if (/^[A-Z]/.test(message) && message.includes(' ') && !message.includes('{') && !dictionary.includes(message)) missing.push(`${name}.rs: ${message}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});

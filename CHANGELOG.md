@@ -8,7 +8,7 @@ This changelog covers the changes users receive with Orbit's Windows desktop rel
 - **Accurate playtime:** When a game lists its own processes, only those count as playing. Ubisoft Connect, Amazon Games, EA app and itch.io games that were also added by hand are no longer counted twice.
 - **Reliable backups:** "Back up now" and scheduled backups work while a game is running; the open session is included in the next backup. An old copy that cannot be deleted is a warning instead of a failed backup, Settings shows the last backup and the latest failure, and with Performance Guard on, a scheduled backup waits up to one extra day for the game to close.
 - **Updates:** Orbit keeps tracking playtime and making backups if an update installer cannot start. The portable version no longer installs a separate copy when updating; download new portable versions from GitHub Releases.
-- **Controller Mode:** Orbit also reopens after games it starts directly from an `.exe`, and the focus ring on Continue playing is no longer cut off.
+- **Controller Mode:** Orbit also reopens after games it starts directly from an `.exe`, the focus ring on Continue playing is no longer cut off, and large game titles keep the bottoms of letters such as g and p.
 - **Library:** The cover grid uses the full width of large monitors, Collections and Select sit next to sorting, and the Filters button no longer shows an empty badge.
 - **Epic Games Launcher v2:** The launcher log is read in full (up to 8 MB), so the newest installs are found.
 - **Smaller fixes:** Hidden games no longer appear in the tray menu, exporting statistics as JSON no longer saves a CSV file, and the rating Clear button only shows when there is a rating.

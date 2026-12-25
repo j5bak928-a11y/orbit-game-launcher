@@ -84,7 +84,7 @@ async function inspect(page, scenario, { detail = false, empty = false, large = 
       controls: buttons, clipped, contrasts, empty, detail, large, cards: root.querySelectorAll('[data-tv-game]').length,
       spotlightScroll: one('.tv-spotlight')?.scrollHeight || 0,
       spotlightHeight: one('.tv-spotlight')?.clientHeight || 0,
-      spotlightTitleHeight: spotlightTitle?.clientHeight || 0,
+      spotlightTitleHeight: spotlightTitle ? spotlightTitle.getBoundingClientRect().height - parseFloat(spotlightStyle.paddingBottom) : 0,
       spotlightLineHeight: spotlightStyle ? parseFloat(spotlightStyle.lineHeight) : 0,
       sheetScroll: one('.tv-sheet')?.scrollHeight || 0,
       sheetHeight: one('.tv-sheet')?.clientHeight || 0,

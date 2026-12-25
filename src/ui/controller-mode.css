@@ -510,7 +510,8 @@ body[data-theme=light] .tv-fallback-light{display:block;mix-blend-mode:darken;fi
 	font-weight: 720;
 	line-height: 1.03;
 	letter-spacing: -.045em;
-	margin: 0 0 18px;
+	margin: 0 0 calc(18px - .12em);
+	padding-bottom: .12em;
 	color: #fff;
 	overflow-wrap: anywhere;
 }
@@ -750,7 +751,7 @@ body[data-theme="light"] .tv-sheet .tv-fallback-dark {
 	}
 	.tv-sheet h2 {
 		font-size: clamp(26px, 7.5vw, 34px);
-		margin-bottom: 10px;
+		margin-bottom: calc(10px - .12em);
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 3;
@@ -877,7 +878,9 @@ body[data-theme="light"] .tv-sheet .tv-fallback-dark {
 	line-height: 1.02;
 	letter-spacing: -.055em;
 	font-weight: 720;
-	margin: 0;
+	/* Room for descenders inside the clamp, without moving what follows. */
+	margin: 0 0 -.12em;
+	padding-bottom: .12em;
 	overflow-wrap: anywhere;
 	text-wrap: balance;
 	color: #fff;
@@ -1220,7 +1223,7 @@ body[data-theme="light"] .tv-card {
 	.tv-sheet h2 {
 		font-size: clamp(22px, 6vw, 26px);
 		line-height: 1.08;
-		margin-bottom: 5px;
+		margin-bottom: calc(5px - .12em);
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 2;

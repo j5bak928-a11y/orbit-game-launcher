@@ -70,6 +70,14 @@ const padButton=async(page,button,held=90,slot=0)=>{
   assert.equal(await spotlight.count(),1,'a single featured panel fills the controller home');
   assert.equal(await spotlight.locator('h2').textContent(),await mode.locator('.tv-recent .tv-card-copy strong').first().textContent(),'the latest game is featured on entry');
   assert.equal(await spotlight.locator('button,[tabindex]').count(),0,'the featured panel must not change controller focus order');
+  // Line-clamped titles hide overflow, so descenders need room below the last line.
+  const heading=spotlight.locator('h2'),original=await heading.textContent();
+  await heading.evaluate(node=>{node.textContent='gjpqy';});
+  const box=await heading.boundingBox(),clip={x:box.x,y:box.y,width:box.width,height:box.height+20};
+  const clipped=await page.screenshot({clip});
+  await heading.evaluate(node=>{node.style.overflow='visible';});
+  assert(clipped.equals(await page.screenshot({clip})),'featured title descenders must not be cut off');
+  await heading.evaluate((node,text)=>{node.style.overflow='';node.textContent=text;},original);
   assert(await page.locator('#app').evaluate(node=>node.inert));
   assert.equal(await mode.locator('.tv-recent [data-tv-game]').first().getAttribute('data-tv-game'),'00000000-0000-4000-8000-000000000009');
   assert(await mode.locator('[data-tv-game]').count()<40,'large libraries must keep rendered cards bounded');

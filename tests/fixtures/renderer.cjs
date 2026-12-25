@@ -47,7 +47,6 @@ function installFixture({ count }) {
       const game = games.find(g => g.id === id); game.favorite = !game.favorite;
       game.updated_at = new Date().toISOString(); changed([game]); return copy(game);
     },
-    listCollections:async () => copy(collections),
     createCollection:async raw => {
       const name = String(raw?.name || '').trim();
       if (!name) throw Error('Collection name is required.');

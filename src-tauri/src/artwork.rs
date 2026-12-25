@@ -65,22 +65,9 @@ fn valid_title(s: &str) -> bool {
     (3..=140).contains(&s.chars().count()) && !s.chars().any(char::is_control) && key(s).len() >= 3
 }
 
-fn is_version_token(value: &str) -> bool {
+pub(crate) fn is_packaging_tag(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix('v') else {
-        return false;
-    };
-    let rest = rest.strip_prefix('.').unwrap_or(rest);
-    rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
-        && rest.contains('.')
-        && rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-}
-
-fn is_packaging_tag(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    if is_version_token(&lower) {
+    if native::is_version_token(&lower) {
         return true;
     }
     if let Some(rest) = lower.strip_prefix("build") {
@@ -132,7 +119,7 @@ fn strip_title_noise(raw: &str) -> String {
             if let Some(idx) = trimmed.rfind([' ', '-', '_']) {
                 let tail = &trimmed[idx + 1..];
                 let prefix = trimmed[..idx].trim_end_matches([' ', '-', '_', '.']);
-                if prefix.chars().count() >= 3 && is_version_token(tail) {
+                if prefix.chars().count() >= 3 && native::is_version_token(tail) {
                     next = Some(prefix.to_string());
                 } else if prefix.chars().count() >= 3
                     && !tail.is_empty()
@@ -1025,7 +1012,7 @@ fn accepted_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn portrait_image(bytes: &[u8]) -> bool {
+pub(crate) fn portrait_image(bytes: &[u8]) -> bool {
     accepted_image_dimensions(bytes).is_some_and(|(w, h)| {
         (80..=4096).contains(&w)
             && (120..=4096).contains(&h)
@@ -1033,7 +1020,7 @@ fn portrait_image(bytes: &[u8]) -> bool {
     })
 }
 
-fn landscape_banner(bytes: &[u8]) -> bool {
+pub(crate) fn landscape_banner(bytes: &[u8]) -> bool {
     accepted_image_dimensions(bytes).is_some_and(|(w, h)| {
         (320..=4096).contains(&w)
             && (120..=4096).contains(&h)
@@ -1068,9 +1055,43 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     (w > 0 && h > 0 && w <= 4096 && h <= 4096).then_some((w, h))
 }
 
+/// Rank a normalized file name that by itself says cover (or, when `wide`, banner) art.
+pub(crate) fn known_image_score(stem: &str, wide: bool) -> i32 {
+    match (wide, stem) {
+        (false, "cover") | (true, "banner") => 100,
+        (false, "poster") | (true, "hero") => 99,
+        (false, "boxart") | (true, "libraryhero") => 98,
+        (false, "keyart") => 97,
+        (true, "backdrop") => 96,
+        (false, "library600x900") => 95,
+        (false, "verticalcover") | (true, "background") => 94,
+        (true, "header") => 92,
+        (false, "folder") | (true, "keyartwide") => 90,
+        (false, "artwork") => 85,
+        (false, "capsule") => 75,
+        _ => 0,
+    }
+}
+
+/// Whether a file name is one of the titles followed by one of the suffixes.
+pub(crate) fn named_after(stem: &str, titles: &[&str], suffixes: &[&str]) -> bool {
+    titles
+        .iter()
+        .filter_map(|title| stem.strip_prefix(title))
+        .any(|rest| suffixes.contains(&rest))
+}
+
+pub(crate) fn fits_orientation(bytes: &[u8], wide: bool) -> bool {
+    if wide {
+        landscape_banner(bytes)
+    } else {
+        portrait_image(bytes)
+    }
+}
+
 // Only inspect small, immediate directories of installed games. Never follow
 // symlinks, recurse through binary trees, or fetch local paths from the network.
-fn local_nonsteam_portrait(game: &Value) -> Option<(Vec<u8>, &'static str)> {
+fn local_nonsteam_image(game: &Value, wide: bool) -> Option<(Vec<u8>, &'static str)> {
     if game["source"] == "steam" {
         return None;
     }
@@ -1098,6 +1119,15 @@ fn local_nonsteam_portrait(game: &Value) -> Option<(Vec<u8>, &'static str)> {
         .and_then(|v| Path::new(v).file_stem())
         .map(|v| key(&v.to_string_lossy()))
         .unwrap_or_default();
+    let titles: Vec<&str> = [game_key.as_str(), exe_key.as_str()]
+        .into_iter()
+        .filter(|title| !title.is_empty())
+        .collect();
+    let suffixes: &[&str] = if wide {
+        &["banner", "hero", "header"]
+    } else {
+        &["", "cover", "poster", "boxart"]
+    };
     let mut candidates = Vec::new();
     for root in roots {
         for (subdir, penalty) in [("", 0), ("artwork", 2), ("art", 3), ("images", 4)] {
@@ -1126,33 +1156,10 @@ fn local_nonsteam_portrait(game: &Value) -> Option<(Vec<u8>, &'static str)> {
                     continue;
                 }
                 let stem = key(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
-                let score = match stem.as_str() {
-                    "cover" => 100,
-                    "poster" => 99,
-                    "boxart" => 98,
-                    "keyart" => 97,
-                    "library600x900" => 95,
-                    "verticalcover" => 94,
-                    "folder" => 90,
-                    "artwork" => 85,
-                    "capsule" => 75,
-                    _ => {
-                        if [game_key.as_str(), exe_key.as_str()]
-                            .iter()
-                            .filter(|v| !v.is_empty())
-                            .any(|v| {
-                                stem == *v
-                                    || stem == format!("{v}cover")
-                                    || stem == format!("{v}poster")
-                                    || stem == format!("{v}boxart")
-                            })
-                        {
-                            82
-                        } else {
-                            0
-                        }
-                    }
-                };
+                let mut score = known_image_score(&stem, wide);
+                if score == 0 && named_after(&stem, &titles, suffixes) {
+                    score = if wide { 85 } else { 82 };
+                }
                 if score > penalty {
                     found.push((path, score - penalty));
                 }
@@ -1172,115 +1179,7 @@ fn local_nonsteam_portrait(game: &Value) -> Option<(Vec<u8>, &'static str)> {
             continue;
         }
         if let Ok(Some(bytes)) = read_capped(&path, IMAGE_LIMIT) {
-            if portrait_image(&bytes) {
-                if let Some(ext) = image_ext(&bytes) {
-                    return Some((bytes, ext));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn local_nonsteam_banner(game: &Value) -> Option<(Vec<u8>, &'static str)> {
-    if game["source"] == "steam" {
-        return None;
-    }
-    let mut roots = Vec::new();
-    for root in [
-        game["install_path"].as_str().map(PathBuf::from),
-        game["executable"]
-            .as_str()
-            .and_then(|exe| Path::new(exe).parent().map(Path::to_path_buf)),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if root.is_absolute()
-            && root.as_os_str().len() <= 4096
-            && !roots.contains(&root)
-            && roots.len() < 2
-        {
-            roots.push(root);
-        }
-    }
-    let game_key = key(field(game, "name"));
-    let exe_key = game["executable"]
-        .as_str()
-        .and_then(|v| Path::new(v).file_stem())
-        .map(|v| key(&v.to_string_lossy()))
-        .unwrap_or_default();
-    let mut candidates = Vec::new();
-    for root in roots {
-        for (subdir, penalty) in [("", 0), ("artwork", 2), ("art", 3), ("images", 4)] {
-            let dir = root.join(subdir);
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut count = 0;
-            let mut found = Vec::new();
-            for entry in entries {
-                count += 1;
-                if count > 500 {
-                    break;
-                }
-                let Ok(entry) = entry else { continue };
-                if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                    continue;
-                }
-                let path = entry.path();
-                let ext = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
-                    continue;
-                }
-                let stem = key(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
-                let score = match stem.as_str() {
-                    "banner" => 100,
-                    "hero" => 99,
-                    "libraryhero" => 98,
-                    "backdrop" => 96,
-                    "background" => 94,
-                    "header" => 92,
-                    "keyartwide" => 90,
-                    _ => {
-                        if [game_key.as_str(), exe_key.as_str()]
-                            .iter()
-                            .filter(|v| !v.is_empty())
-                            .any(|v| {
-                                stem == format!("{v}banner")
-                                    || stem == format!("{v}hero")
-                                    || stem == format!("{v}header")
-                            })
-                        {
-                            85
-                        } else {
-                            0
-                        }
-                    }
-                };
-                if score > penalty {
-                    found.push((path, score - penalty));
-                }
-            }
-            if count <= 500 {
-                candidates.extend(found);
-            }
-        }
-    }
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for (path, _) in candidates.into_iter().take(16) {
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !metadata.file_type().is_file() || !(24..=IMAGE_LIMIT as u64).contains(&metadata.len()) {
-            continue;
-        }
-        if let Ok(Some(bytes)) = read_capped(&path, IMAGE_LIMIT) {
-            if landscape_banner(&bytes) {
+            if fits_orientation(&bytes, wide) {
                 if let Some(ext) = image_ext(&bytes) {
                     return Some((bytes, ext));
                 }
@@ -2635,7 +2534,7 @@ fn repair_artwork_impl(
             .filter(|_| game["source"] == "steam")
             .filter(|id| valid_id(id));
         let local = if need_cover && steam_id.is_none() {
-            local_nonsteam_portrait(game)
+            local_nonsteam_image(game, false)
         } else {
             None
         };
@@ -2663,7 +2562,7 @@ fn repair_artwork_impl(
             None
         };
         let selected_banner = if need_cover && game["banner"].as_str().unwrap_or("").is_empty() {
-            local_nonsteam_banner(game).or_else(|| {
+            local_nonsteam_image(game, true).or_else(|| {
                 steam_id
                     .and_then(|s| local_banner(s, install))
                     .map(|bytes| (bytes, "jpg"))
@@ -3220,7 +3119,7 @@ mod tests {
         fs::write(root.join("cover.jpg"), jpeg(900, 600)).unwrap();
         fs::write(root.join("random.png"), png(600, 900)).unwrap();
         let game = json!({"source":"manual","name":"Unrelated Game","install_path":root});
-        assert!(local_nonsteam_portrait(&game).is_none());
+        assert!(local_nonsteam_image(&game, false).is_none());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -3232,8 +3131,9 @@ mod tests {
         fs::write(root.join("folder.webp"), &bytes).unwrap();
         assert_eq!(image_ext(&bytes), Some("webp"));
         assert_eq!(
-            local_nonsteam_portrait(
-                &json!({"source":"manual","install_path":root,"name":"WebP Game"})
+            local_nonsteam_image(
+                &json!({"source":"manual","install_path":root,"name":"WebP Game"}),
+                false
             ),
             Some((bytes, "webp"))
         );

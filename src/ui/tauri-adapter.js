@@ -19,11 +19,11 @@
   const methods = [
     'bootstrap', 'getWindowState', 'setFullscreen', 'saveControllerReturn', 'librarySnapshot',
     'listGames', 'getStatistics', 'listSessions', 'correctSession', 'runningGames', 'getGame', 'addGame', 'updateGame',
-    'removeGame', 'favoriteGame', 'listCollections', 'createCollection', 'updateCollection', 'deleteCollection',
+    'removeGame', 'favoriteGame', 'createCollection', 'updateCollection', 'deleteCollection',
     'setGameCollections', 'bulkUpdateGames', 'saveSettings', 'chooseExecutable',
     'inspectGameFile', 'findOnlineCover', 'chooseArtwork', 'chooseFolder',
     'discoverGames', 'repairSteamArtwork', 'checkLibraryHealth', 'exportStatistics', 'importGames', 'launchGame',
-    'openGameFolder', 'openAppData', 'getAppInfo', 'exportLibrary',
+    'openGameFolder', 'openAppData', 'exportLibrary',
     'restoreLibrary', 'runBackupNow', 'getUpdateStatus', 'checkForUpdates', 'installUpdate'
   ];
   const subscribers = new Set();

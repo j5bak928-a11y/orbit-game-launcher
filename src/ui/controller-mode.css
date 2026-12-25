@@ -235,9 +235,6 @@ body[data-theme="light"] .controller-shell {
 	min-width: 0;
 	position: relative;
 }
-.tv-card:focus {
-	transform: translateY(-2px);
-}
 .tv-card-art {
 	position: relative;
 	aspect-ratio: 2 / 3;
@@ -595,9 +592,6 @@ body[data-theme="light"] .tv-sheet .tv-fallback-dark {
 	.tv-main {
 		padding-top: 35px;
 	}
-	:where(.tv-recent) .tv-card {
-		flex-basis: 320px;
-	}
 	.tv-card-copy > strong {
 		font-size: 18px;
 	}
@@ -621,9 +615,6 @@ body[data-theme="light"] .tv-sheet .tv-fallback-dark {
 	}
 	.tv-main {
 		padding-top: 24px;
-	}
-	:where(.tv-recent) .tv-card {
-		flex-basis: 240px;
 	}
 	.tv-hints {
 		gap: 9px;
@@ -678,9 +669,6 @@ body[data-theme="light"] .tv-sheet .tv-fallback-dark {
 	}
 	.tv-section-heading > span {
 		display: none;
-	}
-	:where(.tv-recent) .tv-card {
-		flex-basis: 240px;
 	}
 	.tv-library-heading {
 		align-items: start;

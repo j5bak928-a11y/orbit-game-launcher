@@ -13,7 +13,8 @@ This changelog covers the changes users receive with Orbit's Windows desktop rel
 - **Scrolling:** The game grid no longer runs ahead of the mouse wheel in large libraries.
 - **Search:** Accents and apostrophes are ignored, launcher names such as "Epic Games" or "Game Pass" can be searched, `time:>0` lists only played games, and sorting by name puts Game 2 before Game 10.
 - **Bulk remove:** The confirmation says how many selected games are hidden by the current search or filters.
-- **Languages:** Error and status messages from the desktop app are translated into Dutch, German, French and Spanish.
+- **Languages:** Error and status messages from the desktop app are translated into Dutch, German, French and Spanish, including messages that mention a game, folder or file.
+- **Scan:** Steam's "Steamworks Common Redistributables" is no longer listed as a game, and names taken from folders keep their hyphens, such as Half-Life and Spider-Man Remastered.
 - **Epic Games Launcher v2:** The launcher log is read in full (up to 8 MB), so the newest installs are found.
 - **Smaller fixes:** Hidden games no longer appear in the tray menu, exporting statistics as JSON no longer saves a CSV file, and the rating Clear button only shows when there is a rating.
 

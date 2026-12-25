@@ -324,14 +324,44 @@ test('every catalog row has four translations, matching placeholders and a uniqu
 });
 
 test('every message from the desktop backend is translated', () => {
+  const { i18n } = createRuntime();
   const root = path.resolve(__dirname, '../src-tauri/src');
-  const dictionary = fs.readFileSync(path.join(renderer, 'i18n.js'), 'utf8');
-  const missing = [];
-  for (const name of ['lib', 'native', 'database', 'backup', 'artwork', 'updates', 'auto_backup', 'files', 'tray']) {
-    const code = fs.readFileSync(path.join(root, `${name}.rs`), 'utf8').replace(/\r/g, '').split('#[cfg(test)]\nmod ')[0];
-    for (const [, message] of code.matchAll(/"((?:[^"\\\n]|\\.){8,}[.!?])"/g)) {
-      if (/^[A-Z]/.test(message) && message.includes(' ') && !message.includes('{') && !dictionary.includes(message)) missing.push(`${name}.rs: ${message}`);
+  // Shown before a window exists, or only reachable through a bug in Orbit's own bridge calls.
+  const startup = /^fn (?:import_legacy_library_from|snapshot_rust_library_before_upgrade)\([\s\S]*?\n}/gm;
+  const internal = /^(?:Missing argument|Argument \{|Orbit command|Expected |Fullscreen state|Statistics options|Orbit window|Invalid (?:controller return|collection ID|game ID))/;
+  const missing = new Set();
+  let checked = 0;
+  for (const name of ['lib', 'native', 'database', 'backup', 'artwork', 'updates', 'auto_backup', 'files']) {
+    const code = fs.readFileSync(path.join(root, `${name}.rs`), 'utf8').replace(/\r/g, '')
+      .replace(/#\[cfg\(test\)\]\n(?:#\[.*\]\n)*mod \w+ \{[\s\S]*?\n\}/g, '').replace(startup, '')
+      .replace(/e?println!\([\s\S]*?\);/g, '').replace(/^\s*\/\/.*$/gm, '');
+    const literals = /(?:Err\(|\bok_or\(|\|\|?|\|_\||\|\w+\||push\(|insert\(|"message":|"message"\] = json!\(|=>|format!\()\s*(?:format!\(\s*)?"((?:[^"\\]|\\[\s\S])*)"/g;
+    for (const [, raw] of code.matchAll(literals)) {
+      const message = raw.replace(/\\\n\s*/g, '').replace(/\\"/g, '"');
+      if (!/^[A-Z][^/\\]* /.test(message) || internal.test(message) || /^(?:Bearer|SELECT|INSERT|UPDATE|DELETE|VACUUM|PRAGMA|ALTER)\b|^Untitled game$/.test(message)) continue;
+      const values = [];
+      const example = message.replace(/\{[^}]*\}/g, () => { values.push(`D:\\X${values.length} & Y`); return values.at(-1); });
+      checked++;
+      for (const language of ['nl', 'de', 'fr', 'es']) {
+        i18n.setLanguage(language);
+        const shown = i18n.t(example);
+        if (shown === example || !values.every(value => shown.includes(value))) missing.add(`${name}.rs: ${message}`);
+      }
     }
   }
-  assert.deepEqual(missing, []);
+  assert.ok(checked > 150, `found only ${checked} backend messages`);
+  assert.deepEqual([...missing], []);
+});
+
+test('backend messages with names, paths and nested reasons are translated around them', () => {
+  const { i18n } = createRuntime();
+  i18n.setLanguage('nl');
+  assert.equal(i18n.t("Ambiguous executables in D:\\Games\\Foo; select the game's executable manually."),
+    'Meerdere mogelijke programma’s in D:\\Games\\Foo; kies zelf het programma van de game.');
+  assert.equal(i18n.t('Steam appmanifest_620.acf: VDF token too long'), 'Steam-bestand appmanifest_620.acf: VDF-token te lang');
+  assert.equal(i18n.t('Could not launch Library: Access is denied. (os error 5)'), 'Kon Library niet starten: Access is denied. (os error 5)');
+  assert.equal(i18n.t('Folder unavailable: D:\\{count} $& games'), 'Map niet beschikbaar: D:\\{count} $& games');
+  assert.equal(i18n.t('Hollow Knight'), 'Hollow Knight');
+  i18n.setLanguage('en');
+  assert.equal(i18n.t('Folder unavailable: D:\\Games'), 'Folder unavailable: D:\\Games');
 });

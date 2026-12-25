@@ -76,36 +76,42 @@ function formatEnvText(env){
  if(!env||typeof env!=='object')return '';
  return Object.entries(env).map(([k,v])=>`${k}=${v}`).join('\n');
 }
+// Search ignores accents and apostrophes: "pokemon" finds Pokémon, "baldurs" finds Baldur’s.
+function foldText(value){
+ let s=String(value||'');
+ if(/[\u0080-\uffff]/.test(s))s=s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').normalize('NFC');
+ return s.replace(/['’‘`´]/g,'').toLocaleLowerCase();
+}
 function parseSearchOperators(rawQuery){
  const ops={text:[],status:null,source:null,tag:null,collection:null,playtime:null,rating:null,hidden:null,favorite:null};
  const tokens=String(rawQuery||'').match(/(?:[^\s"]+|"[^"]*")+/g)||[];
  for(const raw of tokens){
   const match=raw.match(/^([a-z]+):(.+)$/i);
-  if(!match){ops.text.push(raw.replace(/^"|"$/g,'').toLocaleLowerCase());continue;}
-  const key=match[1].toLowerCase(),val=match[2].replace(/^"|"$/g,'').trim().toLocaleLowerCase();
+  if(!match){ops.text.push(foldText(raw.replace(/^"|"$/g,'')));continue;}
+  const key=match[1].toLowerCase(),val=foldText(match[2].replace(/^"|"$/g,'').trim());
   if(key==='status'){
    const map={playing:'playing',backlog:'backlog',completed:'completed',done:'completed',hold:'on_hold',on_hold:'on_hold',none:'none'};
-   if(map[val])ops.status=map[val];else ops.text.push(raw.toLocaleLowerCase());
+   if(map[val])ops.status=map[val];else ops.text.push(foldText(raw));
   }else if(key==='source'||key==='platform'){ops.source=val;}
   else if(key==='tag'){ops.tag=val;}
   else if(key==='in'||key==='collection'){ops.collection=val;}
   else if(key==='is'){
    if(val==='hidden')ops.hidden=true;
    else if(val==='fav'||val==='favorite')ops.favorite=true;
-   else ops.text.push(raw.toLocaleLowerCase());
+   else ops.text.push(foldText(raw));
   }else if(key==='time'||key==='playtime'){
-   const num=val.match(/^([<>])?(\d+(?:\.\d+)?)h?$/);
+   const num=val.match(/^([<>])?(\d+(?:[.,]\d+)?)h?$/);
    if(val==='0'||val==='unplayed'||val==='none')ops.playtime={op:'eq',seconds:0};
-   else if(num)ops.playtime={op:num[1]||'>',seconds:Number(num[2])*3600};
-   else ops.text.push(raw.toLocaleLowerCase());
+   else if(num)ops.playtime={op:num[1]||'>=',seconds:Number(num[2].replace(',','.'))*3600};
+   else ops.text.push(foldText(raw));
   }else if(key==='rating'||key==='stars'){
    const rm=val.match(/^(>=|<=|>|<|=)?([0-5])(\+)?$/);
    if(val==='none'||val==='unrated')ops.rating={op:'=',value:0};
    else if(rm){
     const op=rm[3]==='+'?'>=':(rm[1]||'=');
     ops.rating={op,value:Number(rm[2])};
-   }else ops.text.push(raw.toLocaleLowerCase());
-  }else ops.text.push(raw.toLocaleLowerCase());
+   }else ops.text.push(foldText(raw));
+  }else ops.text.push(foldText(raw));
  }
  return ops;
 }
@@ -260,7 +266,7 @@ function timeLabel(seconds){if(!seconds)return t('Not played yet');const total=M
 function sourceLabel(game){return game.source==='folder'?t('Local'):game.source==='manual'?t('Manual'):t(sourceNames[game.source]||'Game')}
 function formatDate(date){if(!date)return t('Never');const d=new Date(date);return Number.isNaN(d.getTime())?t('Unknown'):(window.OrbitI18n?.formatDate?.(d,{month:'short',day:'numeric',year:'numeric'})??new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'}).format(d))}
 const relativeTimeFormatters=Object.create(null);
-const nameCollator=typeof Intl!=='undefined'&&typeof Intl.Collator==='function'?new Intl.Collator():null;
+const nameCollator=typeof Intl!=='undefined'&&typeof Intl.Collator==='function'?new Intl.Collator(undefined,{numeric:true}):null;
 const compareNames=(a,b)=>nameCollator?nameCollator.compare(a,b):a.localeCompare(b);
 // Recency for "continue playing" surfaces: Today / Yesterday / 3 days ago within a week
 // (local calendar days, translated by Intl), then a date without the current year.
@@ -290,7 +296,7 @@ function filtered(){const key=[state.games,state.collections,state.route,state.f
   const wantFav=state.route==='favorites'||Boolean(ops?.favorite);
   const wantRecent=state.route==='recent';
   const colSet=state.collection!=='all'?new Set(state.collections.find(c=>c.id===state.collection)?.game_ids||[]):null;
-  const opColSet=ops?.collection?new Set(state.collections.filter(c=>c.name.toLocaleLowerCase().includes(ops.collection)).flatMap(c=>c.game_ids||[])):null;
+  const opColSet=ops?.collection?new Set(state.collections.filter(c=>foldText(c.name).includes(ops.collection)).flatMap(c=>c.game_ids||[])):null;
   const textTerms=ops?.text||[];
   const a=[];
   for(const g of state.games){
@@ -305,13 +311,14 @@ function filtered(){const key=[state.games,state.collections,state.route,state.f
    if(state.genre!=='all'&&g.genre!==state.genre)continue;
    if(ops){
     if(ops.status&&(ops.status==='none'?Boolean(g.play_status):g.play_status!==ops.status))continue;
-    if(ops.source&&(g.source||'').toLocaleLowerCase()!==ops.source)continue;
-    if(ops.tag&&!(g.tags||[]).some(tag=>tag.toLocaleLowerCase().includes(ops.tag)))continue;
+    if(ops.source&&g.source!==ops.source&&!` ${foldText(sourceLabel(g))}`.includes(` ${ops.source}`))continue;
+    if(ops.tag&&!(g.tags||[]).some(tag=>foldText(tag).includes(ops.tag)))continue;
     if(opColSet&&!opColSet.has(g.id))continue;
     if(ops.playtime){
      const secs=Number(g.total_play_seconds)||0;
      if(ops.playtime.op==='eq'){if(secs!==ops.playtime.seconds)continue;}
      else if(ops.playtime.op==='<'){if(secs>=ops.playtime.seconds)continue;}
+     else if(ops.playtime.op==='>'){if(secs<=ops.playtime.seconds)continue;}
      else if(secs<ops.playtime.seconds)continue;
     }
     if(ops.rating){
@@ -328,11 +335,11 @@ function filtered(){const key=[state.games,state.collections,state.route,state.f
      let matchedAll=true;
      for(const q of textTerms){
       let matched=false;
-      for(const v of [g.name,g.genre,g.source,g.notes,statusText]){
-       if(v?.toLocaleLowerCase().includes(q)){matched=true;break;}
+      for(const v of [g.name,g.genre,g.source,sourceLabel(g),g.notes,statusText]){
+       if(v&&foldText(v).includes(q)){matched=true;break;}
       }
       if(!matched){
-       for(const tag of tags){if(tag?.toLocaleLowerCase().includes(q)){matched=true;break;}}
+       for(const tag of tags){if(foldText(tag).includes(q)){matched=true;break;}}
       }
       if(!matched){matchedAll=false;break;}
      }
@@ -1067,7 +1074,7 @@ function handleOrbitEvent(event){
 }
 function autoBackupStatus(s){
  const last=s.autoBackupLastAt?tr('Last backup: {date}',{date:recentDate(s.autoBackupLastAt)}):tr('No automatic backup yet.');
- return s.autoBackupLastError?`${last}<br><span class="auto-backup-error">${tr('The latest attempt failed: {error}',{error:s.autoBackupLastError})}</span>`:last;
+ return s.autoBackupLastError?`${last}<br><span class="auto-backup-error">${tr('The latest attempt failed: {error}',{error:t(s.autoBackupLastError)})}</span>`:last;
 }
 // Scheduled backups (Settings > Library backup): folder, on/off, schedule, copies kept.
 function autoBackupRows(s){
@@ -1487,7 +1494,7 @@ function sessionHistoryDialog(modal){
   <p class="setting-help">${tr('Enter up to {duration}. The original start and end times are kept.',{duration:statisticsTime(maxSeconds)})}</p>
   <div class="file-field"><button type="button" class="secondary-btn" data-action="session-cancel">${tr('Cancel')}</button><button type="submit" class="primary-btn">${tr('Save changes')}</button></div>
  </form>`: `<div class="dialog-body">
-  ${modal.error?`<p role="alert">${esc(modal.error)}</p>`:!modal.result?`<p role="status">${tr('Reading your play sessions…')}</p>`:!rows.length?`<p>${tr('No completed game sessions have been recorded yet.')}</p>`:`<div class="import-list">${rows.map(row=>`<div class="import-item">
+  ${modal.error?`<p role="alert">${tr(modal.error)}</p>`:!modal.result?`<p role="status">${tr('Reading your play sessions…')}</p>`:!rows.length?`<p>${tr('No completed game sessions have been recorded yet.')}</p>`:`<div class="import-list">${rows.map(row=>`<div class="import-item">
    <span style="flex:1;min-width:0"><strong>${esc(statisticsTime(row.seconds))}</strong><small>${tr('Started {date}',{date:sessionDate(row.started_at)})} · ${tr('Ended {date}',{date:sessionDate(row.finished_at)})}</small></span>
    ${sessionLimit(row)>=0?`<button type="button" class="secondary-btn" data-action="session-edit" data-id="${esc(row.id)}">${tr('Correct duration')}</button>`:''}
   </div>`).join('')}</div>`}
@@ -1723,7 +1730,7 @@ function healthDialog(modal){
   return dialogFrame(t('Library health check'),t('Verifying installed paths, executables, and cached covers without modifying your files.'),`<div class="dialog-body" style="display:grid;place-items:center;min-height:190px;text-align:center;color:var(--muted)"><div>${ic('shield',38)}<p>${tr('Checking your library…')}</p></div></div>`,`<div class="dialog-footer"><button type="button" class="secondary-btn" data-action="close-modal">${tr('Cancel')}</button></div>`,true);
  }
  if(modal.error){
-  return dialogFrame(t('Library health check'),t('Could not complete the library health check.'),`<div class="dialog-body"><p role="alert">${esc(modal.error)}</p></div>`,`<div class="dialog-footer"><button type="button" class="secondary-btn" data-action="health-rescan">${ic('refresh',14)} ${tr('Retry')}</button><button type="button" class="primary-btn" data-action="close-modal">${tr('Done')}</button></div>`,true);
+  return dialogFrame(t('Library health check'),t('Could not complete the library health check.'),`<div class="dialog-body"><p role="alert">${tr(modal.error)}</p></div>`,`<div class="dialog-footer"><button type="button" class="secondary-btn" data-action="health-rescan">${ic('refresh',14)} ${tr('Retry')}</button><button type="button" class="primary-btn" data-action="close-modal">${tr('Done')}</button></div>`,true);
  }
  const res=modal.result||{checked:0,healthy:0,summary:{},issues:[]};
  const sum=res.summary||{};
@@ -1800,7 +1807,7 @@ function renderModal(){const modal=state.modal;if(!modal){el('modal-root').inner
  else if(modal.type==='scan')html=dialogFrame(t('Scanning your games'),t('Looking through installed launchers and selected library folders.'),`<div class="dialog-body" style="display:grid;place-items:center;min-height:200px;text-align:center;color:var(--muted)"><div>${ic('refresh',42)}<p>${tr('Scanning local manifests and folders…')}</p></div></div>`);
  else if(modal.type==='import')html=importDialog();
  else if(modal.type==='whats-new')html=whatsNewDialog();
- else if(modal.type==='bulk-remove'){const count=state.selectedGames.size;html=dialogFrame(t('Remove {count} games?',{count:formatNumber(count)}),t('Remove the selected games from Orbit. Installed files will remain untouched.'),`<div class="dialog-body"><p style="color:var(--muted)">${tr('This removes the selected library entries, custom metadata and tracked play time. It does not uninstall any games.')}</p></div>`,`<div class="dialog-footer"><button type="button" class="secondary-btn" data-action="close-modal">${tr('Cancel')}</button><button type="button" class="danger-btn" data-action="bulk-remove">${ic('trash',15)} ${tr('Remove {count} games',{count:formatNumber(count)})}</button></div>`);}
+ else if(modal.type==='bulk-remove'){const count=state.selectedGames.size;const shown=new Set((['library','favorites','recent'].includes(state.route)?filtered():state.games).map(g=>g.id));const unseen=[...state.selectedGames].filter(id=>!shown.has(id)).length;html=dialogFrame(t('Remove {count} games?',{count:formatNumber(count)}),t('Remove the selected games from Orbit. Installed files will remain untouched.'),`<div class="dialog-body">${unseen?`<p class="warning-line bulk-hidden-warning" role="alert">${tr('Not visible with the current search or filters: {count}. They will be removed too.',{count:formatNumber(unseen)})}</p>`:''}<p style="color:var(--muted)">${tr('This removes the selected library entries, custom metadata and tracked play time. It does not uninstall any games.')}</p></div>`,`<div class="dialog-footer"><button type="button" class="secondary-btn" data-action="close-modal">${tr('Cancel')}</button><button type="button" class="danger-btn" data-action="bulk-remove">${ic('trash',15)} ${tr('Remove {count} games',{count:formatNumber(count)})}</button></div>`);}
  else if(modal.type==='restore-confirm'){html=dialogFrame(t('Restore from backup?'),t('Import games, collections, artwork and play history from a backup file.'),`<div class="dialog-body"><p style="color:var(--muted)">${tr('Restore merges the backup into your current library. Existing games are kept and matching entries are skipped.')}</p></div>`,`<div class="dialog-footer"><button type="button" class="secondary-btn" data-action="close-modal">${tr('Cancel')}</button><button type="button" class="primary-btn" data-action="restore-confirmed">${ic('upload',15)} ${tr('Choose backup file')}</button></div>`);}
  else if(modal.type==='remove'){const g=state.games.find(x=>x.id===modal.id);html=dialogFrame(t('Remove from library?'),t('Remove {name} from Orbit. Installed files will remain untouched.',{name:g?.name||t('this game')}),`<div class="dialog-body"><p style="color:var(--muted)">${tr('This removes the library entry, custom metadata and tracked play time. It does not uninstall the game.')}</p></div>`,`<div class="dialog-footer"><button class="secondary-btn" data-action="close-modal">${tr('Keep game')}</button><button class="danger-btn" data-action="remove" data-id="${esc(modal.id)}">${ic('trash',15)} ${tr('Remove game')}</button></div>`)}
  const root=el('modal-root'),active=document.activeElement;
@@ -1851,7 +1858,7 @@ async function performImport(){
 function scanDiagnostics(){
  if(!state.scanDiagnostics.length)return '';
  const names={...sourceNames,'gog-registry':'GOG registry',heroic:'Heroic',legendary:'Legendary','windows-stores':'Windows launchers',folder:'Selected folders'};
- return `<details class="scan-diagnostics"><summary>${tr('Scan report')} <span>${formatNumber(state.scanDiagnostics.length)} ${tr('locations checked')}</span></summary><div class="diagnostics-list">${state.scanDiagnostics.map(d=>`<div class="diagnostic ${['ok','warning','error'].includes(d.status)?d.status:'warning'}"><div><span class="diagnostic-status">${ic(d.status==='ok'?'check':d.status==='error'?'close':'alert',14)}</span><strong>${tr(names[d.provider]||d.provider)}</strong><span>${formatNumber(Number(d.games)||0)} ${tr('games')} · ${formatNumber(Math.max(0,Math.round(Number(d.durationMs)||0)))} ms</span></div>${d.path?`<p title="${esc(d.path)}">${esc(d.path)}</p>`:''}${(Array.isArray(d.warnings)?d.warnings:[]).map(w=>`<p>${esc(w)}</p>`).join('')}</div>`).join('')}</div></details>`;
+ return `<details class="scan-diagnostics"><summary>${tr('Scan report')} <span>${formatNumber(state.scanDiagnostics.length)} ${tr('locations checked')}</span></summary><div class="diagnostics-list">${state.scanDiagnostics.map(d=>`<div class="diagnostic ${['ok','warning','error'].includes(d.status)?d.status:'warning'}"><div><span class="diagnostic-status">${ic(d.status==='ok'?'check':d.status==='error'?'close':'alert',14)}</span><strong>${tr(names[d.provider]||d.provider)}</strong><span>${formatNumber(Number(d.games)||0)} ${tr('games')} · ${formatNumber(Math.max(0,Math.round(Number(d.durationMs)||0)))} ms</span></div>${d.path?`<p title="${esc(d.path)}">${esc(d.path)}</p>`:''}${(Array.isArray(d.warnings)?d.warnings:[]).map(w=>`<p>${tr(w)}</p>`).join('')}</div>`).join('')}</div></details>`;
 }
 function syncActivity(){
  document.body.dataset.gameActive=String(state.runningIds.length>0);

@@ -24,9 +24,17 @@
 	const formatDate = (value) =>
 		window.OrbitI18n?.formatDate?.(value) ??
 		new Date(value).toLocaleDateString();
+	// Same folding as the desktop search: accents and apostrophes are ignored.
+	const foldText = (value) =>
+		String(value || "")
+			.normalize("NFD")
+			.replace(/[\u0300-\u036f]/g, "")
+			.normalize("NFC")
+			.replace(/['’‘`´]/g, "")
+			.toLocaleLowerCase();
 	const nameCollator =
 		typeof Intl !== "undefined" && typeof Intl.Collator === "function"
-			? new Intl.Collator()
+			? new Intl.Collator(undefined, { numeric: true })
 			: null;
 	const compareNames = (a, b) =>
 		nameCollator ? nameCollator.compare(a, b) : a.localeCompare(b);
@@ -224,6 +232,7 @@
 		}
 		notify(message) {
 			if (this.notice) {
+				message = t(message);
 				if (this.noticeTimer !== null) clearTimeout(this.noticeTimer);
 				this.notice.textContent = message;
 				this.noticeTimer = setTimeout(() => {
@@ -874,11 +883,8 @@
 				statusLabel(game.play_status),
 				...(Array.isArray(game.tags) ? game.tags : []),
 			];
-			return parts.some((part) =>
-				String(part || "")
-					.toLocaleLowerCase()
-					.includes(needle),
-			);
+			const wanted = foldText(needle);
+			return parts.some((part) => foldText(part).includes(wanted));
 		}
 		filteredGames({ ignoreQuery = false } = {}) {
 			let list;

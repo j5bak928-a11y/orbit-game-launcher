@@ -62,6 +62,8 @@ jobs:
         run: npm run test:cards
         env:
           ORBIT_POSTER_CARD_SCREENSHOTS: ${{ runner.temp }}/orbit-browser
+      - name: Library search and scrolling
+        run: npm run test:library
       - name: Check fullscreen controller navigation
         run: npm run test:controller
         env:

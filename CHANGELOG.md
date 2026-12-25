@@ -10,6 +10,10 @@ This changelog covers the changes users receive with Orbit's Windows desktop rel
 - **Updates:** Orbit keeps tracking playtime and making backups if an update installer cannot start. The portable version no longer installs a separate copy when updating; download new portable versions from GitHub Releases.
 - **Controller Mode:** Orbit also reopens after games it starts directly from an `.exe`, the focus ring on Continue playing is no longer cut off, and large game titles keep the bottoms of letters such as g and p.
 - **Library:** The cover grid uses the full width of large monitors, Collections and Select sit next to sorting, and the Filters button no longer shows an empty badge.
+- **Scrolling:** The game grid no longer runs ahead of the mouse wheel in large libraries.
+- **Search:** Accents and apostrophes are ignored, launcher names such as "Epic Games" or "Game Pass" can be searched, `time:>0` lists only played games, and sorting by name puts Game 2 before Game 10.
+- **Bulk remove:** The confirmation says how many selected games are hidden by the current search or filters.
+- **Languages:** Error and status messages from the desktop app are translated into Dutch, German, French and Spanish.
 - **Epic Games Launcher v2:** The launcher log is read in full (up to 8 MB), so the newest installs are found.
 - **Smaller fixes:** Hidden games no longer appear in the tray menu, exporting statistics as JSON no longer saves a CSV file, and the rating Clear button only shows when there is a rating.
 
